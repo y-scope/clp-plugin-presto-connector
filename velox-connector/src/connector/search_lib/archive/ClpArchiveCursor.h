@@ -18,6 +18,7 @@
 
 #include <unordered_set>
 
+#include "connector/ClpCachePredicate.h"
 #include "connector/search_lib/BaseClpCursor.h"
 
 namespace clp_s {
@@ -51,6 +52,10 @@ class ClpArchiveCursor final : public BaseClpCursor {
         errorCode_ == ErrorCode::InvalidTimestampRange ||
         (currentSplitLoaded_ && currentSchemaIndex_ == matchedSchemas_.size());
   }
+
+  /// Available after a completed scan of an archive with certified millisecond
+  /// bounds.
+  std::optional<ArchiveTimeRange> cacheTimeRange() const;
 
   size_t getNumFilteredRows() const override;
 

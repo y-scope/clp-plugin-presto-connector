@@ -18,11 +18,13 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
-#include "velox/connectors/Connector.h"
 #include "connector/ClpConfig.h"
+#include "connector/ClpDecodeCacheKey.h"
 #include "connector/search_lib/BaseClpCursor.h"
+#include "velox/connectors/Connector.h"
 
 namespace facebook::velox::connector::clp {
 
@@ -90,9 +92,12 @@ class ClpDataSource : public DataSource {
 
   /// Present after a cache miss until the first batch attempts capture.
   std::string pendingCacheKey_;
+  std::optional<DecodeCacheKeyInput> archiveCacheInput_;
   /// This scan's cache traffic, reported through `getRuntimeStats`.
   uint64_t cacheHits_{0};
   uint64_t cacheMisses_{0};
+  uint64_t coveringHits_{0};
+  uint64_t emptyCoveringHits_{0};
   uint64_t cacheInserts_{0};
   uint64_t cacheAborts_{0};
   /// Set when the whole split was served from the cache.
