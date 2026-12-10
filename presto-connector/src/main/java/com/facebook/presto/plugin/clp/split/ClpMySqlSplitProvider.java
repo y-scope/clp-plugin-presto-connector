@@ -33,6 +33,8 @@ import com.facebook.presto.plugin.clp.ClpTableLayoutHandle;
 public class ClpMySqlSplitProvider implements ClpSplitProvider {
     // Column names
     public static final String ARCHIVES_TABLE_COLUMN_ID = "id";
+    public static final String ARCHIVES_TABLE_COLUMN_BEGIN_TIMESTAMP = "begin_timestamp";
+    public static final String ARCHIVES_TABLE_COLUMN_END_TIMESTAMP = "end_timestamp";
 
     // Table suffixes
     public static final String ARCHIVES_TABLE_SUFFIX = "_archives";
