@@ -13,11 +13,10 @@ package com.facebook.presto.plugin.clp.split;
 
 import static com.facebook.presto.plugin.clp.ClpErrorCode.CLP_UNSUPPORTED_SPLIT_SOURCE;
 import static com.facebook.presto.plugin.clp.ClpSplit.SplitType.ARCHIVE;
-import static com.facebook.presto.plugin.clp.metadata.ClpMySqlMetadataProvider.COLUMN_METADATA_TABLE_COLUMN_NAME;
-import static com.facebook.presto.plugin.clp.metadata.ClpMySqlMetadataProvider.COLUMN_METADATA_TABLE_COLUMN_TYPE;
 import static com.facebook.presto.plugin.clp.metadata.ClpMySqlMetadataProvider.COLUMN_METADATA_TABLE_SUFFIX;
 import static com.facebook.presto.plugin.clp.metadata.ClpSchemaTreeNodeType.Timestamp;
 import static java.lang.String.format;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Collections.nCopies;
 
 import java.nio.ByteBuffer;
@@ -59,19 +58,17 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
             ARCHIVES_TABLE_SUFFIX
     );
 
-    // clp-s reserves Timestamp for the timestamp key. A path can have several recorded types.
-    private static final String SQL_SELECT_ELIGIBLE_TIMESTAMP_FIELDS_TEMPLATE = format(
-            "SELECT `%s` FROM `%%s%%s%s` WHERE `%s` IN (%%s) GROUP BY `%s`"
-                    + " HAVING MIN(`%s`) = %d AND MAX(`%s`) = %d",
-            COLUMN_METADATA_TABLE_COLUMN_NAME,
-            COLUMN_METADATA_TABLE_SUFFIX,
-            COLUMN_METADATA_TABLE_COLUMN_NAME,
-            COLUMN_METADATA_TABLE_COLUMN_NAME,
-            COLUMN_METADATA_TABLE_COLUMN_TYPE,
-            Timestamp.getType(),
-            COLUMN_METADATA_TABLE_COLUMN_TYPE,
-            Timestamp.getType()
-    );
+    // A path can have different types in different datasets. Group only the requested dataset's
+    // rows.
+    private static final String SQL_ELIGIBLE_TIMESTAMP_FIELDS = "c.name IN (%s) GROUP BY c.name"
+            + " HAVING MIN(c.type) = %d AND MAX(c.type) = %d";
+    private static final String SQL_SELECT_SHARED_FIELDS
+            = "SELECT c.name FROM `%scolumn_metadata` c"
+                    + " JOIN `%sdatasets` d ON c.dataset_id = d.id"
+                    + " WHERE d.name = ? AND d.is_deleted = FALSE AND "
+                    + SQL_ELIGIBLE_TIMESTAMP_FIELDS;
+    private static final String SQL_SELECT_LEGACY_FIELDS = "SELECT c.name FROM `%s%s"
+            + COLUMN_METADATA_TABLE_SUFFIX + "` c WHERE " + SQL_ELIGIBLE_TIMESTAMP_FIELDS;
 
     private static final String SQL_SELECT_SHARED_ARCHIVES_TEMPLATE
             = "SELECT a.uuid FROM `%1$sarchives` a"
@@ -106,14 +103,15 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
             String archivePathQuery = shared ? format(SQL_SELECT_SHARED_ARCHIVES_TEMPLATE, prefix)
                     : format(SQL_SELECT_ARCHIVES_TEMPLATE, prefix, tableName);
             Map<String, Range> timestampRanges = clpTableLayoutHandle.getTimestampRanges();
-            if (!shared && !timestampRanges.isEmpty()) {
+            if (!timestampRanges.isEmpty()) {
                 // A new archive could change which timestamp fields are eligible between reads.
                 connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
                 connection.setAutoCommit(false);
                 archivePathQuery += getTimestampBoundsFilter(
                         connection,
                         tableName,
-                        timestampRanges
+                        timestampRanges,
+                        shared
                 );
             }
             log.debug("Query for archive: %s", archivePathQuery);
@@ -162,14 +160,23 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
     private String getTimestampBoundsFilter(
             Connection connection,
             String tableName,
-            Map<String, Range> timestampRanges
+            Map<String, Range> timestampRanges,
+            boolean shared
     ) {
-        String eligibleTimestampFieldsQuery = format(
-                SQL_SELECT_ELIGIBLE_TIMESTAMP_FIELDS_TEMPLATE,
-                config.getMetadataTablePrefix(),
-                tableName,
-                String.join(", ", nCopies(timestampRanges.size(), "?"))
-        );
+        String prefix = config.getMetadataTablePrefix();
+        String paths = String.join(", ", nCopies(timestampRanges.size(), "?"));
+        byte type = Timestamp.getType();
+        String eligibleTimestampFieldsQuery = shared ? format(
+                SQL_SELECT_SHARED_FIELDS,
+                prefix,
+                prefix,
+                paths,
+                type,
+                type
+        ) : format(SQL_SELECT_LEGACY_FIELDS, prefix, tableName, paths, type, type);
+        String begin = shared ? "a.begin_timestamp_millisecs"
+                : ARCHIVES_TABLE_COLUMN_BEGIN_TIMESTAMP;
+        String end = shared ? "a.end_timestamp_millisecs" : ARCHIVES_TABLE_COLUMN_END_TIMESTAMP;
         StringJoiner overlaps = new StringJoiner(" AND ");
         try (
                 PreparedStatement statement = connection.prepareStatement(
@@ -177,22 +184,29 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
                 )
         ) {
             int parameterIndex = 1;
+            if (shared) {
+                statement.setString(parameterIndex++, tableName);
+            }
             for (String path : timestampRanges.keySet()) {
-                statement.setString(parameterIndex++, path);
+                if (shared) {
+                    statement.setBytes(parameterIndex++, path.getBytes(UTF_8));
+                } else {
+                    statement.setString(parameterIndex++, path);
+                }
             }
             try (ResultSet resultSet = statement.executeQuery()) {
                 while (resultSet.next()) {
-                    Range range = timestampRanges.get(
-                            resultSet.getString(COLUMN_METADATA_TABLE_COLUMN_NAME)
-                    );
+                    String path = shared ? new String(resultSet.getBytes(1), UTF_8)
+                            : resultSet.getString(1);
+                    Range range = timestampRanges.get(path);
                     if (null == range) {
                         continue;
                     }
                     if (!range.isLowUnbounded()) {
                         overlaps.add(
                                 format(
-                                        "`%s` %s %d",
-                                        ARCHIVES_TABLE_COLUMN_END_TIMESTAMP,
+                                        "%s %s %d",
+                                        end,
                                         range.isLowInclusive() ? ">=" : ">",
                                         (long)range.getLowBoundedValue()
                                 )
@@ -201,8 +215,8 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
                     if (!range.isHighUnbounded()) {
                         overlaps.add(
                                 format(
-                                        "`%s` %s %d",
-                                        ARCHIVES_TABLE_COLUMN_BEGIN_TIMESTAMP,
+                                        "%s %s %d",
+                                        begin,
                                         range.isHighInclusive() ? "<=" : "<",
                                         (long)range.getHighBoundedValue()
                                 )
@@ -220,12 +234,13 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
         }
         if (0 == overlaps.length()) { return ""; }
 
-        // clp-s also writes [0, 0] when the archive has no timestamp key.
+        // Keep [0, 0] archives without a timestamp key, but only within the requested dataset.
         return format(
-                " WHERE (%s) OR (`%s` = 0 AND `%s` = 0)",
+                " %s ((%s) OR (%s = 0 AND %s = 0))",
+                shared ? "AND" : "WHERE",
                 overlaps,
-                ARCHIVES_TABLE_COLUMN_BEGIN_TIMESTAMP,
-                ARCHIVES_TABLE_COLUMN_END_TIMESTAMP
+                begin,
+                end
         );
     }
 

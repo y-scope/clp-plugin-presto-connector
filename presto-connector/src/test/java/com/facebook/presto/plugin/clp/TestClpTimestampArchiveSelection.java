@@ -139,6 +139,66 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
     }
 
     @Test
+    public void testSharedTimestampEligibilityAndBoundsAreDatasetScoped() throws SQLException {
+        String url = "jdbc:h2:mem:shared_times;MODE=MySQL;DATABASE_TO_UPPER=FALSE";
+        ClpConfig config = new ClpConfig().setMetadataDbUrl(url).setMetadataTablePrefix("logs_");
+        try (
+                Connection connection = DriverManager.getConnection(url);
+                Statement statement = connection.createStatement()
+        ) {
+            statement.execute(
+                    "CREATE TABLE logs_datasets (id SMALLINT PRIMARY KEY, name VARCHAR(255),"
+                            + " archive_storage_path VARCHAR(4096), is_deleted BOOLEAN)"
+            );
+            statement.execute(
+                    "INSERT INTO logs_datasets VALUES (1, 'stable', 'stable', FALSE),"
+                            + " (2, 'mixed', 'mixed', FALSE)"
+            );
+            statement.execute(
+                    "CREATE TABLE logs_column_metadata (dataset_id SMALLINT, name VARBINARY(2048),"
+                            + " type TINYINT)"
+            );
+            statement.execute(
+                    "INSERT INTO logs_column_metadata VALUES (1, STRINGTOUTF8('événement.ts'), 14),"
+                            + " (2, STRINGTOUTF8('événement.ts'), 14), (2, STRINGTOUTF8('événement.ts'), 0)"
+            );
+            statement.execute(
+                    "CREATE TABLE logs_archives (dataset_id SMALLINT, uuid BINARY(16),"
+                            + " begin_timestamp_millisecs BIGINT, end_timestamp_millisecs BIGINT)"
+            );
+            statement.execute(
+                    "INSERT INTO logs_archives VALUES"
+                            + " (1, X'00000000000000000000000000000001', 500, 999),"
+                            + " (1, X'00000000000000000000000000000002', 500, 1000),"
+                            + " (1, X'00000000000000000000000000000003', 2000, 2500),"
+                            + " (1, X'00000000000000000000000000000004', 0, 0),"
+                            + " (2, X'00000000000000000000000000000005', 0, 0),"
+                            + " (2, X'00000000000000000000000000000006', 2000, 2500)"
+            );
+
+            ClpMySqlSplitProvider provider = new ClpMySqlSplitProvider(config);
+            Map<String, Range> ranges = ImmutableMap.of(
+                    "événement.ts",
+                    Range.range(TIMESTAMP, 1000L, true, 2000L, false)
+            );
+            String prefix = "00000000-0000-0000-0000-00000000000";
+            assertArchives(provider, "stable", ranges, prefix + "2", prefix + "4");
+            assertArchives(provider, "mixed", ranges, prefix + "5", prefix + "6");
+
+            statement.execute("DROP TABLE logs_column_metadata");
+            assertArchives(
+                    provider,
+                    "stable",
+                    ranges,
+                    prefix + "1",
+                    prefix + "2",
+                    prefix + "3",
+                    prefix + "4"
+            );
+        }
+    }
+
+    @Test
     public void testEligibleTimestampFieldsAsTimestampKeyChanges() {
         String table = "changing_key";
         db.addTableToDatasetsTableIfNotExist(ImmutableList.of(table));
@@ -270,13 +330,22 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
     }
 
     private void assertArchives(String table, Map<String, Range> ranges, String... expectedIds) {
+        assertArchives(splitProvider, table, ranges, expectedIds);
+    }
+
+    private static void assertArchives(
+            ClpMySqlSplitProvider provider,
+            String table,
+            Map<String, Range> ranges,
+            String... expectedIds
+    ) {
         ClpTableHandle handle = new ClpTableHandle(
                 new SchemaTableName(DEFAULT_SCHEMA_NAME, table),
                 table
         );
         ClpTableLayoutHandle layout = new ClpTableLayoutHandle(handle, Optional.empty(), ranges);
         assertEquals(
-                splitProvider.listSplits(layout).stream().map(ClpSplit::getPath).collect(
+                provider.listSplits(layout).stream().map(ClpSplit::getPath).collect(
                         toImmutableSet()
                 ),
                 Arrays.stream(expectedIds).map(id -> table + "/" + id).collect(toImmutableSet()),
