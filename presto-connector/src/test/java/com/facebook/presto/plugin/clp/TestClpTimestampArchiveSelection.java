@@ -13,36 +13,30 @@ package com.facebook.presto.plugin.clp;
 
 import static com.facebook.presto.common.type.TimestampType.TIMESTAMP;
 import static com.facebook.presto.plugin.clp.ClpMetadata.DEFAULT_SCHEMA_NAME;
-import static com.facebook.presto.plugin.clp.metadata.ClpMySqlMetadataProvider.COLUMN_METADATA_TABLE_SUFFIX;
 import static com.facebook.presto.plugin.clp.metadata.ClpSchemaTreeNodeType.Integer;
 import static com.facebook.presto.plugin.clp.metadata.ClpSchemaTreeNodeType.NullValue;
 import static com.facebook.presto.plugin.clp.metadata.ClpSchemaTreeNodeType.Timestamp;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertTrue;
 
-import java.sql.Connection;
-import java.sql.DriverManager;
-import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 import com.facebook.presto.common.predicate.Range;
 import com.facebook.presto.common.type.TimeZoneKey;
 import com.facebook.presto.spi.SchemaTableName;
 import com.facebook.presto.sql.relational.RowExpressionDomainTranslator;
-import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
-import org.testng.annotations.AfterClass;
-import org.testng.annotations.BeforeClass;
+import org.testng.annotations.AfterMethod;
+import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
 import com.facebook.presto.plugin.clp.metadata.ClpSchemaTreeNodeType;
 import com.facebook.presto.plugin.clp.mockdb.ClpMockMetadataDatabase;
-import com.facebook.presto.plugin.clp.mockdb.table.ArchivesTableRows;
-import com.facebook.presto.plugin.clp.mockdb.table.ColumnMetadataTableRows;
 import com.facebook.presto.plugin.clp.optimization.ClpFilterToKqlConverter;
 import com.facebook.presto.plugin.clp.optimization.ClpTimestampRangeExtractor;
 import com.facebook.presto.plugin.clp.split.ClpMySqlSplitProvider;
@@ -69,19 +63,16 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
     private ClpMockMetadataDatabase db;
     private ClpMySqlSplitProvider splitProvider;
 
-    @BeforeClass
+    @BeforeMethod
     public void setUp() {
-        db = ClpMockMetadataDatabase.builder().build();
-        ClpConfig config = new ClpConfig().setMetadataDbUrl(db.getUrl()).setMetadataDbUser(
-                db.getUsername()
-        ).setMetadataDbPassword(db.getPassword()).setMetadataTablePrefix(db.getTablePrefix());
-        splitProvider = new ClpMySqlSplitProvider(config);
+        db = new ClpMockMetadataDatabase();
+        splitProvider = new ClpMySqlSplitProvider(db.getConfig());
     }
 
-    @AfterClass(alwaysRun = true)
+    @AfterMethod(alwaysRun = true)
     public void tearDown() {
         if (null != db) {
-            db.teardown();
+            db.close();
         }
     }
 
@@ -139,69 +130,31 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
     }
 
     @Test
-    public void testSharedTimestampEligibilityAndBoundsAreDatasetScoped() throws SQLException {
-        String url = "jdbc:h2:mem:shared_times;MODE=MySQL;DATABASE_TO_UPPER=FALSE";
-        ClpConfig config = new ClpConfig().setMetadataDbUrl(url).setMetadataTablePrefix("logs_");
-        try (
-                Connection connection = DriverManager.getConnection(url);
-                Statement statement = connection.createStatement()
-        ) {
-            statement.execute(
-                    "CREATE TABLE logs_datasets (id SMALLINT PRIMARY KEY, name VARCHAR(255),"
-                            + " archive_storage_path VARCHAR(4096), is_deleted BOOLEAN)"
-            );
-            statement.execute(
-                    "INSERT INTO logs_datasets VALUES (1, 'stable', 'stable', FALSE),"
-                            + " (2, 'mixed', 'mixed', FALSE)"
-            );
-            statement.execute(
-                    "CREATE TABLE logs_column_metadata (dataset_id SMALLINT, name VARBINARY(2048),"
-                            + " type TINYINT)"
-            );
-            statement.execute(
-                    "INSERT INTO logs_column_metadata VALUES (1, STRINGTOUTF8('événement.ts'), 14),"
-                            + " (2, STRINGTOUTF8('événement.ts'), 14), (2, STRINGTOUTF8('événement.ts'), 0)"
-            );
-            statement.execute(
-                    "CREATE TABLE logs_archives (dataset_id SMALLINT, uuid BINARY(16),"
-                            + " begin_timestamp_millisecs BIGINT, end_timestamp_millisecs BIGINT)"
-            );
-            statement.execute(
-                    "INSERT INTO logs_archives VALUES"
-                            + " (1, X'00000000000000000000000000000001', 500, 999),"
-                            + " (1, X'00000000000000000000000000000002', 500, 1000),"
-                            + " (1, X'00000000000000000000000000000003', 2000, 2500),"
-                            + " (1, X'00000000000000000000000000000004', 0, 0),"
-                            + " (2, X'00000000000000000000000000000005', 0, 0),"
-                            + " (2, X'00000000000000000000000000000006', 2000, 2500)"
-            );
+    public void testSharedTimestampEligibilityAndBoundsAreDatasetScoped() {
+        String path = "événement.ts";
+        db.addDataset("stable", "stable");
+        db.addDataset("mixed", "mixed");
+        db.addColumn("stable", path, Timestamp);
+        db.addColumn("mixed", path, Timestamp);
+        db.addColumn("mixed", path, Integer);
+        db.addArchive("stable", uuid("overlap"), 500, 1000);
+        db.addArchive("stable", uuid("later"), 2000, 2500);
+        db.addArchive("stable", uuid("unknown"), 0, 0);
+        db.addArchive("mixed", uuid("other_unknown"), 0, 0);
+        db.addArchive("mixed", uuid("other_later"), 2000, 2500);
 
-            ClpMySqlSplitProvider provider = new ClpMySqlSplitProvider(config);
-            Map<String, Range> ranges = ImmutableMap.of(
-                    "événement.ts",
-                    Range.range(TIMESTAMP, 1000L, true, 2000L, false)
-            );
-            String prefix = "00000000-0000-0000-0000-00000000000";
-            assertArchives(provider, "stable", ranges, prefix + "2", prefix + "4");
-            assertArchives(provider, "mixed", ranges, prefix + "5", prefix + "6");
-
-            statement.execute("DROP TABLE logs_column_metadata");
-            assertArchives(
-                    provider,
-                    "stable",
-                    ranges,
-                    prefix + "1",
-                    prefix + "2",
-                    prefix + "3",
-                    prefix + "4"
-            );
-        }
+        Map<String, Range> ranges = ImmutableMap.of(
+                path,
+                Range.range(TIMESTAMP, 1000L, true, 2000L, false)
+        );
+        assertArchives("stable", ranges, "overlap", "unknown");
+        assertArchives("mixed", ranges, "other_unknown", "other_later");
     }
 
     @Test
     public void testEligibleTimestampFieldsAsTimestampKeyChanges() {
         String table = "changing_key";
-        db.addTableToDatasetsTableIfNotExist(ImmutableList.of(table));
+        db.addDataset(table, table);
         Range at1000 = Range.equal(TIMESTAMP, 1000L);
         Range at2000 = Range.equal(TIMESTAMP, 2000L);
 
@@ -224,13 +177,13 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
     @Test
     public void testFieldEligibilityCheckedAtSplitListing() {
         String table = "late_change";
-        db.addTableToDatasetsTableIfNotExist(ImmutableList.of(table));
+        db.addDataset(table, table);
         addArchive(table, "original", JAN_1, clpTimestamp.getColumnName(), Timestamp);
         Map<String, Range> plannedRanges = extractRanges(JAN_2_PREDICATE);
         assertArchives(table, plannedRanges);
 
         addArchive(table, "other_key", JAN_3, "time.ingest", Timestamp);
-        addColumn(table, clpTimestamp.getColumnName(), Integer);
+        db.addColumn(table, clpTimestamp.getColumnName(), Integer);
         assertArchives(table, plannedRanges, "original", "other_key");
     }
 
@@ -238,27 +191,15 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
     public void testExplicitNullKeepsAllArchives() {
         String table = "explicit_null";
         addDailyArchives(table);
-        addColumn(table, clpTimestamp.getColumnName(), NullValue);
+        db.addColumn(table, clpTimestamp.getColumnName(), NullValue);
         assertArchives(table, extractRanges(JAN_2_PREDICATE), ALL_ARCHIVES);
     }
 
     @Test
-    public void testMissingColumnMetadataKeepsAllArchives() throws SQLException {
+    public void testMissingColumnMetadataKeepsAllArchives() {
         String table = "missing_metadata";
         addDailyArchives(table);
-        try (
-                Connection connection = DriverManager.getConnection(
-                        db.getUrl(),
-                        db.getUsername(),
-                        db.getPassword()
-                );
-                Statement statement = connection.createStatement()
-        ) {
-            statement.execute(
-                    "DROP TABLE `" + db.getTablePrefix() + table + COLUMN_METADATA_TABLE_SUFFIX
-                            + "`"
-            );
-        }
+        db.execute("DROP TABLE test_column_metadata");
         assertArchives(table, extractRanges(JAN_2_PREDICATE), ALL_ARCHIVES);
     }
 
@@ -267,21 +208,19 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
         String table = "literal_paths";
         addDailyArchives(table);
         String escapedPath = "user's\\.time";
-        addColumn(table, escapedPath, Timestamp);
+        db.addColumn(table, escapedPath, Timestamp);
         Range range = Range.equal(TIMESTAMP, JAN_2);
         assertArchives(table, ImmutableMap.of(escapedPath, range), "jan_2", "no_timestamp");
         assertArchives(table, ImmutableMap.of("unknown", range), ALL_ARCHIVES);
     }
 
     private void addDailyArchives(String table) {
-        db.addTableToDatasetsTableIfNotExist(ImmutableList.of(table));
-        ArchivesTableRows archives = new ArchivesTableRows(
-                ImmutableList.copyOf(ALL_ARCHIVES),
-                ImmutableList.of(JAN_1, JAN_2, JAN_3, 0L),
-                ImmutableList.of(JAN_2 - 1, JAN_3 - 1, JAN_3 + DAY - 1, 0L)
-        );
-        db.addSplits(ImmutableMap.of(table, archives));
-        addColumn(table, clpTimestamp.getColumnName(), Timestamp);
+        db.addDataset(table, table);
+        db.addArchive(table, uuid("jan_1"), JAN_1, JAN_2 - 1);
+        db.addArchive(table, uuid("jan_2"), JAN_2, JAN_3 - 1);
+        db.addArchive(table, uuid("jan_3"), JAN_3, JAN_3 + DAY - 1);
+        db.addArchive(table, uuid("no_timestamp"), 0, 0);
+        db.addColumn(table, clpTimestamp.getColumnName(), Timestamp);
     }
 
     private void addArchive(
@@ -291,21 +230,12 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
             String field,
             ClpSchemaTreeNodeType type
     ) {
-        ArchivesTableRows archive = new ArchivesTableRows(
-                ImmutableList.of(id),
-                ImmutableList.of(time),
-                ImmutableList.of(time)
-        );
-        db.addSplits(ImmutableMap.of(table, archive));
-        addColumn(table, field, type);
+        db.addArchive(table, uuid(id), time, time);
+        db.addColumn(table, field, type);
     }
 
-    private void addColumn(String table, String field, ClpSchemaTreeNodeType type) {
-        ColumnMetadataTableRows column = new ColumnMetadataTableRows(
-                ImmutableList.of(field),
-                ImmutableList.of(type)
-        );
-        db.addColumnMetadata(ImmutableMap.of(table, column));
+    private static UUID uuid(String label) {
+        return UUID.nameUUIDFromBytes(label.getBytes(UTF_8));
     }
 
     private Map<String, Range> extractRanges(String predicate) {
@@ -330,25 +260,18 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
     }
 
     private void assertArchives(String table, Map<String, Range> ranges, String... expectedIds) {
-        assertArchives(splitProvider, table, ranges, expectedIds);
-    }
-
-    private static void assertArchives(
-            ClpMySqlSplitProvider provider,
-            String table,
-            Map<String, Range> ranges,
-            String... expectedIds
-    ) {
         ClpTableHandle handle = new ClpTableHandle(
                 new SchemaTableName(DEFAULT_SCHEMA_NAME, table),
                 table
         );
         ClpTableLayoutHandle layout = new ClpTableLayoutHandle(handle, Optional.empty(), ranges);
         assertEquals(
-                provider.listSplits(layout).stream().map(ClpSplit::getPath).collect(
+                splitProvider.listSplits(layout).stream().map(ClpSplit::getPath).collect(
                         toImmutableSet()
                 ),
-                Arrays.stream(expectedIds).map(id -> table + "/" + id).collect(toImmutableSet()),
+                Arrays.stream(expectedIds).map(id -> table + "/" + uuid(id)).collect(
+                        toImmutableSet()
+                ),
                 ranges.toString()
         );
     }
