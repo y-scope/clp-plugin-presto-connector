@@ -11,6 +11,7 @@
  */
 package com.facebook.presto.plugin.clp.split;
 
+import static com.facebook.presto.plugin.clp.ClpErrorCode.CLP_UNSUPPORTED_SPLIT_SOURCE;
 import static com.facebook.presto.plugin.clp.ClpSplit.SplitType.ARCHIVE;
 import static com.facebook.presto.plugin.clp.metadata.ClpMySqlMetadataProvider.COLUMN_METADATA_TABLE_COLUMN_NAME;
 import static com.facebook.presto.plugin.clp.metadata.ClpMySqlMetadataProvider.COLUMN_METADATA_TABLE_COLUMN_TYPE;
@@ -19,6 +20,7 @@ import static com.facebook.presto.plugin.clp.metadata.ClpSchemaTreeNodeType.Time
 import static java.lang.String.format;
 import static java.util.Collections.nCopies;
 
+import java.nio.ByteBuffer;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -27,16 +29,19 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
+import java.util.UUID;
 import javax.inject.Inject;
 
 import com.facebook.airlift.log.Logger;
 import com.facebook.presto.common.predicate.Range;
+import com.facebook.presto.spi.PrestoException;
 import com.google.common.collect.ImmutableList;
 
 import com.facebook.presto.plugin.clp.ClpConfig;
 import com.facebook.presto.plugin.clp.ClpSplit;
 import com.facebook.presto.plugin.clp.ClpTableHandle;
 import com.facebook.presto.plugin.clp.ClpTableLayoutHandle;
+import com.facebook.presto.plugin.clp.metadata.ClpMySqlSchema;
 
 public class ClpMySqlSplitProvider implements ClpSplitProvider {
     // Column names
@@ -68,9 +73,15 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
             Timestamp.getType()
     );
 
+    private static final String SQL_SELECT_SHARED_ARCHIVES_TEMPLATE
+            = "SELECT a.uuid FROM `%1$sarchives` a"
+                    + " JOIN `%1$sdatasets` d ON a.dataset_id = d.id"
+                    + " WHERE d.name = ? AND d.is_deleted = FALSE";
+
     private static final Logger log = Logger.get(ClpMySqlSplitProvider.class);
 
     private final ClpConfig config;
+    private final ClpMySqlSchema schema = new ClpMySqlSchema();
 
     @Inject
     public ClpMySqlSplitProvider(ClpConfig config) {
@@ -89,15 +100,13 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
         ClpTableHandle clpTableHandle = clpTableLayoutHandle.getTable();
         String tablePath = clpTableHandle.getTablePath();
         String tableName = clpTableHandle.getSchemaTableName().getTableName();
-        String archivePathQuery = format(
-                SQL_SELECT_ARCHIVES_TEMPLATE,
-                config.getMetadataTablePrefix(),
-                tableName
-        );
-
+        String prefix = config.getMetadataTablePrefix();
         try (Connection connection = getConnection()) {
+            boolean shared = schema.usesSharedTables(connection, prefix);
+            String archivePathQuery = shared ? format(SQL_SELECT_SHARED_ARCHIVES_TEMPLATE, prefix)
+                    : format(SQL_SELECT_ARCHIVES_TEMPLATE, prefix, tableName);
             Map<String, Range> timestampRanges = clpTableLayoutHandle.getTimestampRanges();
-            if (!timestampRanges.isEmpty()) {
+            if (!shared && !timestampRanges.isEmpty()) {
                 // A new archive could change which timestamp fields are eligible between reads.
                 connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
                 connection.setAutoCommit(false);
@@ -108,26 +117,41 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
                 );
             }
             log.debug("Query for archive: %s", archivePathQuery);
-            // Fetch archive IDs and create splits
-            try (
-                    PreparedStatement statement = connection.prepareStatement(archivePathQuery);
-                    ResultSet resultSet = statement.executeQuery()
-            ) {
-                while (resultSet.next()) {
-                    final String archiveId = resultSet.getString(ARCHIVES_TABLE_COLUMN_ID);
-                    final String archivePath = tablePath + "/" + archiveId;
-                    splits.add(
-                            new ClpSplit(archivePath, ARCHIVE, clpTableLayoutHandle.getKqlQuery())
-                    );
+            try (PreparedStatement statement = connection.prepareStatement(archivePathQuery)) {
+                if (shared) {
+                    statement.setString(1, tableName);
+                }
+                try (ResultSet resultSet = statement.executeQuery()) {
+                    while (resultSet.next()) {
+                        String archiveId = shared ? readArchiveUuid(resultSet)
+                                : resultSet.getString(ARCHIVES_TABLE_COLUMN_ID);
+                        splits.add(
+                                new ClpSplit(
+                                        tablePath + "/" + archiveId,
+                                        ARCHIVE,
+                                        clpTableLayoutHandle.getKqlQuery()
+                                )
+                        );
+                    }
                 }
             }
         } catch (SQLException e) {
-            log.warn("Database error while processing splits for %s: %s", tableName, e);
+            throw new PrestoException(
+                    CLP_UNSUPPORTED_SPLIT_SOURCE,
+                    "Failed to list archives for dataset " + tableName,
+                    e
+            );
         }
 
         ImmutableList<ClpSplit> result = splits.build();
         log.debug("Number of splits: %s", result.size());
         return result;
+    }
+
+    // Shared tables use a numeric row ID, but the filename is still the UUID in text form.
+    private static String readArchiveUuid(ResultSet resultSet) throws SQLException {
+        ByteBuffer bytes = ByteBuffer.wrap(resultSet.getBytes("uuid"));
+        return new UUID(bytes.getLong(), bytes.getLong()).toString();
     }
 
     /**
