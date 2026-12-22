@@ -16,18 +16,21 @@
 
 #pragma once
 
+#include <memory>
+
 namespace facebook::velox::config {
 class ConfigBase;
 } // namespace facebook::velox::config
 
 namespace facebook::velox::connector::clp {
 
-class ClpS3AuthProviderBase;
+class ClpS3AuthProvider;
 
 class ClpConfig {
  public:
   enum class S3AuthProvider {
     kClpPackage,
+    kDefault,
   };
 
   enum class StorageType {
@@ -45,13 +48,11 @@ class ClpConfig {
     return config_;
   }
 
-  StorageType storageType() const;
-  std::shared_ptr<ClpS3AuthProviderBase> s3AuthProvider() const;
+  std::shared_ptr<ClpS3AuthProvider> s3AuthProvider() const;
 
  private:
   std::shared_ptr<const config::ConfigBase> config_;
-  std::shared_ptr<ClpS3AuthProviderBase> s3AuthProvider_;
-  StorageType storageType_;
+  std::shared_ptr<ClpS3AuthProvider> s3AuthProvider_;
 };
 
 } // namespace facebook::velox::connector::clp

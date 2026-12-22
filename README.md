@@ -164,7 +164,7 @@ connector.name=clp
 clp.storage-type=fs
 ```
 
-Every worker must be able to read the archive paths recorded in the metadata database. For S3, configure `clp.storage-type=s3`, `clp.s3-auth-provider=clp_package`, the endpoint, and credentials; the [test cluster's S3 catalog][s3-catalog] shows these properties. Configure `clp.s3-bucket` if the bucket is not already part of the archive paths. Restart the nodes after installation and configuration.
+Every worker must be able to read the archive paths recorded in the metadata database. For S3, configure `clp.storage-type=s3`, the endpoint, and `clp.s3-auth-provider`. With `clp_package`, also set the credentials in the catalog; the [test cluster's S3 catalog][s3-catalog] shows these properties. With `default`, leave the credentials out: the worker gets them from the AWS SDK's default credential chain (for example, environment variables, EKS IAM roles for service accounts, or an EC2 instance profile) and replaces temporary credentials before they expire, without a restart. Configure `clp.s3-bucket` if the bucket is not already part of the archive paths. Restart the nodes after installation and configuration.
 
 ### Try it locally
 

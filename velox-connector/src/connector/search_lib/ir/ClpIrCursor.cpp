@@ -22,6 +22,7 @@
 #include "ffi/ir_stream/IrDeserializationError.hpp"
 #include "ffi/ir_stream/search/QueryHandler.hpp"
 #include "connector/ClpColumnHandle.h"
+#include "connector/search_lib/ClpS3AuthProvider.h"
 #include "connector/search_lib/ir/ClpIrCursor.h"
 #include "connector/search_lib/ir/ClpIrJsonStringVectorLoader.h"
 #include "connector/search_lib/ir/ClpIrVectorLoader.h"
@@ -74,10 +75,6 @@ VectorPtr ClpIrCursor::createVector(
 }
 
 ErrorCode ClpIrCursor::loadSplit() {
-  auto networkAuthOption = inputSource_ == InputSource::Filesystem
-      ? NetworkAuthOption{.method = AuthMethod::None}
-      : NetworkAuthOption{.method = AuthMethod::S3PresignedUrlV4};
-
   search::ast::SetTimestampLiteralPrecision timestampPrecisionPass{
       search::ast::TimestampLiteral::Precision::Milliseconds};
   expr_ = timestampPrecisionPass.run(expr_);
@@ -94,8 +91,9 @@ ErrorCode ClpIrCursor::loadSplit() {
   }
   auto queryHandler = std::move(queryHandlerResult).value();
 
-  auto irPath = get_path_object_for_raw_path(splitPath_);
-  irReader_ = try_create_reader(irPath, networkAuthOption);
+  irReader_ = s3AuthProvider_
+      ? s3AuthProvider_->openReader(splitPath_)
+      : try_create_reader(get_path_object_for_raw_path(splitPath_), {});
   if (nullptr == irReader_) {
     VLOG(2) << "Failed to create IR reader";
     return ErrorCode::InternalError;

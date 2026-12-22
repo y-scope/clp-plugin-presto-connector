@@ -19,9 +19,9 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
-#include "clp_s/InputConfig.hpp"
 #include "connector/ClpConnectorSplit.h"
 
 namespace clp_s {
@@ -31,6 +31,10 @@ class BaseColumnReader;
 namespace clp_s::search::ast {
 class Expression;
 } // namespace clp_s::search::ast
+
+namespace facebook::velox::connector::clp {
+class ClpS3AuthProvider;
+} // namespace facebook::velox::connector::clp
 
 namespace facebook::velox::connector::clp::search_lib {
 
@@ -68,10 +72,10 @@ struct Field {
 class BaseClpCursor {
  public:
   explicit BaseClpCursor(
-      clp_s::InputSource inputSource,
+      std::shared_ptr<const ClpS3AuthProvider> s3AuthProvider,
       std::string_view splitPath)
       : errorCode_(ErrorCode::QueryNotInitialized),
-        inputSource_(inputSource),
+        s3AuthProvider_(std::move(s3AuthProvider)),
         splitPath_(std::string(splitPath)) {}
   virtual ~BaseClpCursor() = default;
 
@@ -122,7 +126,7 @@ class BaseClpCursor {
   bool currentSplitLoaded_{false};
   ErrorCode errorCode_;
   std::shared_ptr<clp_s::search::ast::Expression> expr_;
-  clp_s::InputSource inputSource_;
+  std::shared_ptr<const ClpS3AuthProvider> s3AuthProvider_;
   std::vector<Field> outputColumns_;
   std::string query_;
   std::string splitPath_;

@@ -21,6 +21,7 @@
 
 #include "clp_s/ArchiveReader.hpp"
 #include "clp_s/ArchiveReaderAdaptor.hpp"
+#include "clp_s/InputConfig.hpp"
 #include "clp_s/SingleFileArchiveDefs.hpp"
 #include "clp_s/search/EvaluateTimestampIndex.hpp"
 #include "clp_s/search/Projection.hpp"
@@ -31,6 +32,7 @@
 #include "clp_s/search/ast/TimestampLiteral.hpp"
 #include "connector/ClpColumnHandle.h"
 #include "connector/search_lib/ClpArchiveVersion.h"
+#include "connector/search_lib/ClpS3AuthProvider.h"
 #include "connector/search_lib/archive/ClpArchiveCursor.h"
 #include "connector/search_lib/archive/ClpArchiveJsonStringVectorLoader.h"
 #include "connector/search_lib/archive/ClpArchiveVectorLoader.h"
@@ -61,14 +63,16 @@ void restrictTimestampFilters(Expression& expr) {
 /// Reads an archive's header, even if the rest of its metadata can't be parsed.
 ///
 /// @param archivePath
-/// @param networkAuthOption
+/// @param s3AuthProvider
 /// @return The header, or std::nullopt if it can't be read or the path isn't a
 /// clp-s archive.
 std::optional<ArchiveHeader> readArchiveHeader(
     Path const& archivePath,
-    NetworkAuthOption const& networkAuthOption) {
+    const ClpS3AuthProvider* s3AuthProvider) {
   try {
-    ArchiveReaderAdaptor adaptor{archivePath, networkAuthOption};
+    auto adaptor = s3AuthProvider
+        ? ArchiveReaderAdaptor{s3AuthProvider->openReader(archivePath.path)}
+        : ArchiveReaderAdaptor{archivePath, {}};
     try {
       static_cast<void>(adaptor.load_archive_metadata());
     } catch (std::exception const&) {
@@ -91,9 +95,9 @@ std::optional<ArchiveHeader> readArchiveHeader(
 } // namespace
 
 ClpArchiveCursor::ClpArchiveCursor(
-    clp_s::InputSource inputSource,
+    std::shared_ptr<const ClpS3AuthProvider> s3AuthProvider,
     std::string_view splitPath)
-    : BaseClpCursor(inputSource, splitPath),
+    : BaseClpCursor(std::move(s3AuthProvider), splitPath),
       filteredRowIndices_(std::make_shared<std::vector<uint64_t>>()) {}
 
 ClpArchiveCursor::~ClpArchiveCursor() = default;
@@ -184,19 +188,27 @@ ClpArchiveCursor::getProjectedColumns() const {
 }
 
 ErrorCode ClpArchiveCursor::loadSplit() {
-  auto networkAuthOption = inputSource_ == InputSource::Filesystem
-      ? NetworkAuthOption{.method = AuthMethod::None}
-      : NetworkAuthOption{.method = AuthMethod::S3PresignedUrlV4};
   auto const archivePath = get_path_object_for_raw_path(splitPath_);
+  std::shared_ptr<::clp::ReaderInterface> reader;
+  std::string archiveId;
+  if (s3AuthProvider_) {
+    VELOX_CHECK(
+        get_archive_id_from_path(archivePath, archiveId),
+        "Missing S3 archive ID");
+    reader = s3AuthProvider_->openReader(splitPath_);
+  }
 
   try {
-    archiveReader_ = std::make_shared<ArchiveReader>(
-        archivePath, ArchiveReader::Options{.network_auth = networkAuthOption});
+    archiveReader_ = reader
+        ? std::make_shared<ArchiveReader>(
+              std::move(reader), archiveId, ArchiveReader::Options{})
+        : std::make_shared<ArchiveReader>(
+              archivePath, ArchiveReader::Options{});
   } catch (std::exception& e) {
     // A newer archive format usually fails while its metadata is parsed, so
     // read the header on its own to report the version instead.
     throwIfArchiveVersionUnsupported(
-        readArchiveHeader(archivePath, networkAuthOption));
+        readArchiveHeader(archivePath, s3AuthProvider_.get()));
     VLOG(2) << "Failed to open archive file: " << e.what();
     return ErrorCode::InternalError;
   }

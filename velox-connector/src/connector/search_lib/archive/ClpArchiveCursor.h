@@ -40,7 +40,7 @@ class ClpQueryRunner;
 class ClpArchiveCursor final : public BaseClpCursor {
  public:
   explicit ClpArchiveCursor(
-      clp_s::InputSource inputSource,
+      std::shared_ptr<const ClpS3AuthProvider> s3AuthProvider,
       std::string_view splitPath);
   ~ClpArchiveCursor() override;
 

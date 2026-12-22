@@ -20,7 +20,7 @@
 #include "connector/ClpConnectorSplit.h"
 #include "connector/ClpDataSource.h"
 #include "connector/ClpTableHandle.h"
-#include "connector/search_lib/ClpS3AuthProviderBase.h"
+#include "connector/search_lib/ClpS3AuthProvider.h"
 #include "connector/search_lib/archive/ClpArchiveCursor.h"
 #include "connector/search_lib/ir/ClpIrCursor.h"
 #include "velox/vector/FlatVector.h"
@@ -36,7 +36,6 @@ ClpDataSource::ClpDataSource(
     : pool_(pool), outputType_(outputType) {
   auto clpTableHandle =
       std::dynamic_pointer_cast<const ClpTableHandle>(tableHandle);
-  storageType_ = clpConfig->storageType();
   s3AuthProvider_ = clpConfig->s3AuthProvider();
 
   for (const auto& outputName : outputType->names()) {
@@ -102,23 +101,16 @@ void ClpDataSource::addFieldsRecursively(
 void ClpDataSource::addSplit(std::shared_ptr<ConnectorSplit> split) {
   auto clpSplit = std::dynamic_pointer_cast<ClpConnectorSplit>(split);
 
-  std::string splitPath = clpSplit->path_;
-  clp_s::InputSource inputSource;
-  if (ClpConfig::StorageType::kFs == storageType_) {
-    inputSource = clp_s::InputSource::Filesystem;
-  } else if (ClpConfig::StorageType::kS3 == storageType_) {
-    inputSource = clp_s::InputSource::Network;
-    splitPath = s3AuthProvider_->constructS3Url(clpSplit->path_);
-  } else {
-    VELOX_UNREACHABLE();
-  }
+  const auto splitPath = s3AuthProvider_
+      ? s3AuthProvider_->constructS3Url(clpSplit->path_)
+      : clpSplit->path_;
 
   if (ClpConnectorSplit::SplitType::kArchive == clpSplit->type_) {
-    cursor_ =
-        std::make_unique<search_lib::ClpArchiveCursor>(inputSource, splitPath);
+    cursor_ = std::make_unique<search_lib::ClpArchiveCursor>(
+        s3AuthProvider_, splitPath);
   } else if (ClpConnectorSplit::SplitType::kIr == clpSplit->type_) {
-    cursor_ =
-        std::make_unique<search_lib::ClpIrCursor>(inputSource, splitPath, true);
+    cursor_ = std::make_unique<search_lib::ClpIrCursor>(
+        s3AuthProvider_, splitPath, true);
   } else {
     VELOX_UNSUPPORTED(
         "Unsupported split type: {}", static_cast<int>(clpSplit->type_));
