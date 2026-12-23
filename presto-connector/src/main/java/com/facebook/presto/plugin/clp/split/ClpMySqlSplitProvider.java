@@ -24,6 +24,7 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
@@ -75,6 +76,7 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
         String tableName = clpTableHandle.getSchemaTableName().getTableName();
         String prefix = config.getMetadataTablePrefix();
         try (Connection connection = getConnection()) {
+            selectDatabase(connection);
             String archivePathQuery = format(SQL_SELECT_ARCHIVES_TEMPLATE, prefix);
             Map<String, Range> timestampRanges = clpTableLayoutHandle.getTimestampRanges();
             if (!timestampRanges.isEmpty()) {
@@ -196,15 +198,19 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
     }
 
     private Connection getConnection() throws SQLException {
-        Connection connection = DriverManager.getConnection(
+        return DriverManager.getConnection(
                 config.getMetadataDbUrl(),
                 config.getMetadataDbUser(),
                 config.getMetadataDbPassword()
         );
+    }
+
+    private void selectDatabase(Connection connection) throws SQLException {
         String dbName = config.getMetadataDbName();
         if (dbName != null && !dbName.isEmpty()) {
-            connection.createStatement().execute(format("USE `%s`", dbName));
+            try (Statement statement = connection.createStatement()) {
+                statement.execute(format("USE `%s`", dbName));
+            }
         }
-        return connection;
     }
 }
