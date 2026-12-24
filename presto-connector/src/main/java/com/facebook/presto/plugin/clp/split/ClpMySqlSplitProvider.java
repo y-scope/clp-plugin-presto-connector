@@ -99,25 +99,9 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
                 );
             } else {
                 // A new archive could change which timestamp fields are eligible between reads.
-                boolean transactionStarted = false;
-                try {
-                    connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
-                    connection.setAutoCommit(false);
-                    transactionStarted = true;
-                } catch (SQLException e) {
-                    log.warn(
-                            "Listing all archives of %s without timestamp pruning (mode=%s); "
-                                    + "cannot start a repeatable-read transaction: %s",
-                            tableName,
-                            mode,
-                            e
-                    );
-                }
-                TimestampBounds bounds = transactionStarted ? getTimestampBounds(
-                        connection,
-                        tableName,
-                        timestampRanges
-                ) : TimestampBounds.NONE;
+                connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                connection.setAutoCommit(false);
+                TimestampBounds bounds = getTimestampBounds(connection, tableName, timestampRanges);
                 if (!bounds.hasOverlaps()) {
                     addSplits(
                             connection,
