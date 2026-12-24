@@ -44,6 +44,12 @@ public class ClpSplitManager implements ConnectorSplitManager {
                 ClpSessionProperties.TIMESTAMP_ARCHIVE_SELECTION_MODE,
                 ClpTimestampArchiveSelectionMode.class
         );
-        return new FixedSplitSource(clpSplitProvider.listSplits(layoutHandle, mode));
+        boolean includeArchivesWithoutTimestamps = session.getProperty(
+                ClpSessionProperties.INCLUDE_ARCHIVES_WITHOUT_TIMESTAMPS,
+                Boolean.class
+        );
+        return new FixedSplitSource(
+                clpSplitProvider.listSplits(layoutHandle, mode, includeArchivesWithoutTimestamps)
+        );
     }
 }

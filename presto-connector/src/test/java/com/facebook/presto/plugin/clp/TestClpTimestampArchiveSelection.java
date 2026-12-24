@@ -54,6 +54,7 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
     private static final String JAN_2_PREDICATE = "clpTimestamp >= TIMESTAMP '2023-01-02 00:00:00' "
             + "AND clpTimestamp < TIMESTAMP '2023-01-03 00:00:00'";
     private static final String[] ALL_ARCHIVES = {"jan_1", "jan_2", "jan_3", "no_timestamp"};
+    private static final String[] ALL_TIMESTAMPED_ARCHIVES = {"jan_1", "jan_2", "jan_3"};
 
     private final SessionHolder sessionHolder = new SessionHolder(TimeZoneKey.UTC_KEY);
     private final RowExpressionDomainTranslator translator = new RowExpressionDomainTranslator(
@@ -109,12 +110,11 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
     public void testArchiveBoundaries() {
         String table = "stable_key";
         addDailyArchives(table);
-        assertArchives(table, extractRanges(JAN_2_PREDICATE), "jan_2", "no_timestamp");
+        assertArchives(table, extractRanges(JAN_2_PREDICATE), "jan_2");
         assertArchives(
                 table,
                 extractRanges("clpTimestamp = TIMESTAMP '2023-01-02 00:00:00'"),
-                "jan_2",
-                "no_timestamp"
+                "jan_2"
         );
         assertArchives(
                 table,
@@ -122,14 +122,12 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
                         "clpTimestamp BETWEEN TIMESTAMP '2023-01-01 23:59:59.999' AND TIMESTAMP '2023-01-02 00:00:00'"
                 ),
                 "jan_1",
-                "jan_2",
-                "no_timestamp"
+                "jan_2"
         );
         assertArchives(
                 table,
                 extractRanges("clpTimestamp > TIMESTAMP '2023-01-02 23:59:59.999'"),
-                "jan_3",
-                "no_timestamp"
+                "jan_3"
         );
     }
 
@@ -151,8 +149,8 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
                 path,
                 Range.range(TIMESTAMP, 1000L, true, 2000L, false)
         );
-        assertArchives("stable", ranges, "overlap", "unknown");
-        assertArchives("mixed", ranges, "other_unknown", "other_later");
+        assertArchives("stable", ranges, "overlap");
+        assertArchives("mixed", ranges, "other_later");
     }
 
     @Test
@@ -164,18 +162,18 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
 
         addArchive(table, "unkeyed", 0, "timestamp", Integer);
         addArchive(table, "event", 1000, "timestamp", Timestamp);
-        assertArchives(table, ImmutableMap.of("timestamp", at2000), "unkeyed", "event");
+        assertArchives(table, ImmutableMap.of("timestamp", at2000), "event");
 
         // Keeping timestamp as an integer adds no new (field, type) pair.
         addArchive(table, "ingest", 2000, "time.ingest", Timestamp);
-        assertArchives(table, ImmutableMap.of("timestamp", at1000), "unkeyed", "event", "ingest");
-        assertArchives(table, ImmutableMap.of("time.ingest", at2000), "unkeyed", "ingest");
+        assertArchives(table, ImmutableMap.of("timestamp", at1000), "event", "ingest");
+        assertArchives(table, ImmutableMap.of("time.ingest", at2000), "ingest");
 
         // Both the earlier and later archives overlap at 1000, but neither has time.ingest.
         addArchive(table, "latest", 1000, "ts", Timestamp);
-        assertArchives(table, ImmutableMap.of("time.ingest", at1000), "unkeyed", "event", "latest");
-        assertArchives(table, ImmutableMap.of("ts", at1000), "unkeyed", "event", "latest");
-        assertArchives(table, ImmutableMap.of("time.ingest", at2000, "ts", at1000), "unkeyed");
+        assertArchives(table, ImmutableMap.of("time.ingest", at1000), "event", "latest");
+        assertArchives(table, ImmutableMap.of("ts", at1000), "event", "latest");
+        assertArchives(table, ImmutableMap.of("time.ingest", at2000, "ts", at1000));
     }
 
     @Test
@@ -192,32 +190,26 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
     }
 
     @Test
-    public void testExplicitNullKeepsAllArchives() {
+    public void testExplicitNullKeepsAllTimestampedArchives() {
         String table = "explicit_null";
         addDailyArchives(table);
         db.addColumn(table, clpTimestamp.getColumnName(), NullValue);
-        assertArchives(table, extractRanges(JAN_2_PREDICATE), ALL_ARCHIVES);
+        assertArchives(table, extractRanges(JAN_2_PREDICATE), ALL_TIMESTAMPED_ARCHIVES);
     }
 
     @Test
-    public void testMissingColumnMetadataKeepsAllArchives() {
+    public void testMissingColumnMetadataKeepsAllTimestampedArchives() {
         String table = "missing_metadata";
         addDailyArchives(table);
         db.execute("DROP TABLE test_column_metadata");
-        assertArchives(table, extractRanges(JAN_2_PREDICATE), ALL_ARCHIVES);
+        assertArchives(table, extractRanges(JAN_2_PREDICATE), ALL_TIMESTAMPED_ARCHIVES);
     }
 
     @Test
     public void testFastPruningSkipsLongSpanArchivesBeforeCutoff() {
         String table = "long_span";
         addLongSpanArchives(table);
-        assertArchives(
-                table,
-                extractRanges(JAN_2_PREDICATE),
-                "starts_at_cutoff",
-                "jan_2",
-                "no_timestamp"
-        );
+        assertArchives(table, extractRanges(JAN_2_PREDICATE), "starts_at_cutoff", "jan_2");
     }
 
     @Test
@@ -230,8 +222,7 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
                 EXACT,
                 "long_span",
                 "starts_at_cutoff",
-                "jan_2",
-                "no_timestamp"
+                "jan_2"
         );
     }
 
@@ -250,6 +241,77 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
     }
 
     @Test
+    public void testExcludeArchivesWithoutTimestampsNearEpoch() {
+        String table = "exclude_no_timestamp_epoch";
+        db.addDataset(table, table);
+        db.addColumn(table, clpTimestamp.getColumnName(), Timestamp);
+        db.addArchive(table, uuid("no_timestamp"), 0, 0);
+        db.addArchive(table, uuid("before_epoch"), -DAY / 2, 0);
+        Map<String, Range> ranges = ImmutableMap.of(
+                clpTimestamp.getColumnName(),
+                Range.equal(TIMESTAMP, 0L)
+        );
+        assertArchives(table, ranges, "before_epoch");
+        assertArchives(table, ranges, FAST, false, "before_epoch");
+        assertArchives(table, ranges, EXACT, false, "before_epoch");
+    }
+
+    @Test
+    public void testExcludeArchivesWithoutTimestampsWithUnboundedLow() {
+        String table = "exclude_no_timestamp_unbounded_low";
+        addLongSpanArchives(table);
+        assertArchives(
+                table,
+                extractRanges("clpTimestamp < TIMESTAMP '2023-01-03 00:00:00'"),
+                FAST,
+                false,
+                "long_span",
+                "starts_at_cutoff",
+                "jan_2"
+        );
+    }
+
+    @Test
+    public void testIncludeArchivesWithoutTimestampsWithUnboundedLow() {
+        String table = "include_no_timestamp_unbounded_low";
+        addLongSpanArchives(table);
+        assertArchives(
+                table,
+                extractRanges("clpTimestamp < TIMESTAMP '2023-01-03 00:00:00'"),
+                FAST,
+                true,
+                "long_span",
+                "starts_at_cutoff",
+                "jan_2",
+                "no_timestamp"
+        );
+    }
+
+    @Test
+    public void testExcludeArchivesWithoutTimestampsWhenMetadataMissing() {
+        String table = "exclude_no_timestamp_missing_metadata";
+        addDailyArchives(table);
+        db.execute("DROP TABLE test_column_metadata");
+        assertArchives(
+                table,
+                extractRanges(JAN_2_PREDICATE),
+                FAST,
+                false,
+                "jan_1",
+                "jan_2",
+                "jan_3"
+        );
+    }
+
+    @Test
+    public void testIncludeArchivesWithoutTimestampsWhenMetadataMissing() {
+        String table = "include_no_timestamp_missing_metadata";
+        addDailyArchives(table);
+        db.execute("DROP TABLE test_column_metadata");
+        assertArchives(table, extractRanges(JAN_2_PREDICATE), FAST, true, ALL_ARCHIVES);
+    }
+
+    @Test
     public void testNoLowerBoundKeepsLongSpanArchives() {
         String table = "unbounded_low";
         addLongSpanArchives(table);
@@ -258,8 +320,7 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
                 extractRanges("clpTimestamp < TIMESTAMP '2023-01-03 00:00:00'"),
                 "long_span",
                 "starts_at_cutoff",
-                "jan_2",
-                "no_timestamp"
+                "jan_2"
         );
     }
 
@@ -275,8 +336,7 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
                 extractRanges(JAN_2_PREDICATE),
                 "long_span",
                 "starts_at_cutoff",
-                "jan_2",
-                "no_timestamp"
+                "jan_2"
         );
     }
 
@@ -291,8 +351,9 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
                 clpTimestamp.getColumnName(),
                 Range.equal(TIMESTAMP, 0L)
         );
-        assertArchives(table, ranges, FAST, "no_timestamp", "before_epoch");
-        assertArchives(table, ranges, EXACT, "no_timestamp", "before_epoch");
+        assertArchives(table, ranges, "before_epoch");
+        assertArchives(table, ranges, FAST, true, "no_timestamp", "before_epoch");
+        assertArchives(table, ranges, EXACT, true, "no_timestamp", "before_epoch");
     }
 
     @Test
@@ -302,8 +363,16 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
         String escapedPath = "user's\\.time";
         db.addColumn(table, escapedPath, Timestamp);
         Range range = Range.equal(TIMESTAMP, JAN_2);
-        assertArchives(table, ImmutableMap.of(escapedPath, range), "jan_2", "no_timestamp");
-        assertArchives(table, ImmutableMap.of("unknown", range), ALL_ARCHIVES);
+        assertArchives(table, ImmutableMap.of(escapedPath, range), "jan_2");
+        assertArchives(table, ImmutableMap.of("unknown", range), ALL_TIMESTAMPED_ARCHIVES);
+    }
+
+    @Test
+    public void testIncludeArchivesWithoutTimestamps() {
+        String table = "include_no_timestamp";
+        addDailyArchives(table);
+        assertArchives(table, extractRanges(JAN_2_PREDICATE), FAST, true, "jan_2", "no_timestamp");
+        assertArchives(table, extractRanges(JAN_2_PREDICATE), EXACT, true, "jan_2", "no_timestamp");
     }
 
     private void addLongSpanArchives(String table) {
@@ -363,7 +432,7 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
     }
 
     private void assertArchives(String table, Map<String, Range> ranges, String... expectedIds) {
-        assertArchives(table, ranges, FAST, expectedIds);
+        assertArchives(table, ranges, FAST, false, expectedIds);
     }
 
     private void assertArchives(
@@ -372,14 +441,26 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
             ClpTimestampArchiveSelectionMode mode,
             String... expectedIds
     ) {
+        assertArchives(table, ranges, mode, false, expectedIds);
+    }
+
+    private void assertArchives(
+            String table,
+            Map<String, Range> ranges,
+            ClpTimestampArchiveSelectionMode mode,
+            boolean includeArchivesWithoutTimestamps,
+            String... expectedIds
+    ) {
         ClpTableHandle handle = new ClpTableHandle(
                 new SchemaTableName(DEFAULT_SCHEMA_NAME, table),
                 table
         );
         ClpTableLayoutHandle layout = new ClpTableLayoutHandle(handle, Optional.empty(), ranges);
-        List<String> actualPaths = splitProvider.listSplits(layout, mode).stream().map(
-                ClpSplit::getPath
-        ).collect(toImmutableList());
+        List<String> actualPaths = splitProvider.listSplits(
+                layout,
+                mode,
+                includeArchivesWithoutTimestamps
+        ).stream().map(ClpSplit::getPath).collect(toImmutableList());
         assertEquals(actualPaths.size(), expectedIds.length, ranges.toString());
         assertEquals(
                 actualPaths.stream().collect(toImmutableSet()),
