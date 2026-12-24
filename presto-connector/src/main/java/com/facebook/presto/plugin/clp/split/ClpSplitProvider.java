@@ -29,14 +29,13 @@ public interface ClpSplitProvider {
 
     /**
      * @param clpTableLayoutHandle the table layout handle
-     * @param mode how strictly timestamp filters select overlapping archives
+     * @param mode how strictly timestamp filters select overlapping archives; providers without
+     * timestamp metadata may ignore it
      * @return the list of splits for the specified table layout
      */
-    default List<ClpSplit> listSplits(
+    List<ClpSplit> listSplits(
             ClpTableLayoutHandle clpTableLayoutHandle,
             ClpTimestampArchiveSelectionMode mode
-    ) {
-        return listSplits(clpTableLayoutHandle);
-    }
+    );
 
 }
