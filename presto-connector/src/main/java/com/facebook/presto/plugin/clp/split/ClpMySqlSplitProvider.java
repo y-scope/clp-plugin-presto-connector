@@ -183,7 +183,7 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
         addSplits(connection, rangeQuery, clpTableLayoutHandle, tableName, tablePath, splits);
 
         if (ClpTimestampArchiveSelectionMode.EXACT == mode) {
-            // The range query and this catch-up query partition archives by the cutoff.
+            // The first query uses begin >= cutoff and this query uses begin < cutoff.
             String longSpanQuery = longSpanArchivePathQuery + format(
                     " AND (%s) AND a.begin_timestamp_millisecs < %d",
                     bounds.overlaps,
