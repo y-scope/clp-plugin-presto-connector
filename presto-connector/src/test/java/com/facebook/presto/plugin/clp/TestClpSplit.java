@@ -95,6 +95,27 @@ public class TestClpSplit {
                 ),
                 EXACT
         );
+        assertEquals(
+                defaultSession.getProperty(
+                        ClpSessionProperties.INCLUDE_ARCHIVES_WITHOUT_TIMESTAMPS,
+                        Boolean.class
+                ),
+                false
+        );
+        TestingConnectorSession includeNoTimestampSession = new TestingConnectorSession(
+                ClpSessionProperties.getSessionProperties(),
+                ImmutableMap.<String, Object>of(
+                        ClpSessionProperties.INCLUDE_ARCHIVES_WITHOUT_TIMESTAMPS,
+                        true
+                )
+        );
+        assertEquals(
+                includeNoTimestampSession.getProperty(
+                        ClpSessionProperties.INCLUDE_ARCHIVES_WITHOUT_TIMESTAMPS,
+                        Boolean.class
+                ),
+                true
+        );
         TestingConnectorSession invalidModeSession = new TestingConnectorSession(
                 ClpSessionProperties.getSessionProperties(),
                 ImmutableMap.<String, Object>of(

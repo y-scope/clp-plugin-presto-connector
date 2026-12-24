@@ -76,13 +76,22 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
 
     @Override
     public List<ClpSplit> listSplits(ClpTableLayoutHandle clpTableLayoutHandle) {
-        return listSplits(clpTableLayoutHandle, ClpTimestampArchiveSelectionMode.FAST);
+        return listSplits(clpTableLayoutHandle, ClpTimestampArchiveSelectionMode.FAST, false);
     }
 
     @Override
     public List<ClpSplit> listSplits(
             ClpTableLayoutHandle clpTableLayoutHandle,
             ClpTimestampArchiveSelectionMode mode
+    ) {
+        return listSplits(clpTableLayoutHandle, mode, false);
+    }
+
+    @Override
+    public List<ClpSplit> listSplits(
+            ClpTableLayoutHandle clpTableLayoutHandle,
+            ClpTimestampArchiveSelectionMode mode,
+            boolean includeArchivesWithoutTimestamps
     ) {
         ImmutableList.Builder<ClpSplit> splits = new ImmutableList.Builder<>();
         ClpTableHandle clpTableHandle = clpTableLayoutHandle.getTable();
@@ -109,9 +118,13 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
                 connection.setAutoCommit(false);
                 TimestampBounds bounds = getTimestampBounds(connection, tableName, timestampRanges);
                 if (!bounds.hasOverlaps()) {
+                    String query = archivePathQuery;
+                    if (!includeArchivesWithoutTimestamps) {
+                        query += excludeNoTimestampArchivesFilter();
+                    }
                     addSplits(
                             connection,
-                            archivePathQuery,
+                            query,
                             clpTableLayoutHandle,
                             tableName,
                             tablePath,
@@ -124,6 +137,7 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
                             longSpanArchivePathQuery,
                             bounds,
                             mode,
+                            includeArchivesWithoutTimestamps,
                             clpTableLayoutHandle,
                             tableName,
                             tablePath,
@@ -150,6 +164,7 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
             String longSpanArchivePathQuery,
             TimestampBounds bounds,
             ClpTimestampArchiveSelectionMode mode,
+            boolean includeArchivesWithoutTimestamps,
             ClpTableLayoutHandle clpTableLayoutHandle,
             String tableName,
             String tablePath,
@@ -164,10 +179,16 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
         }
         Long cutoff = computeLowerBoundCutoff(bounds.effectiveLow, thresholdMs);
         if (null == cutoff) {
-            String query = archivePathQuery + format(
-                    " AND ((%s) OR (a.begin_timestamp_millisecs = 0 AND a.end_timestamp_millisecs = 0))",
-                    bounds.overlaps
-            );
+            String query;
+            if (includeArchivesWithoutTimestamps) {
+                query = archivePathQuery + format(
+                        " AND ((%s) OR (a.begin_timestamp_millisecs = 0 AND a.end_timestamp_millisecs = 0))",
+                        bounds.overlaps
+                );
+            } else {
+                query = archivePathQuery + format(" AND (%s)", bounds.overlaps)
+                        + excludeNoTimestampArchivesFilter();
+            }
             addSplits(connection, query, clpTableLayoutHandle, tableName, tablePath, splits);
             return;
         }
@@ -177,7 +198,7 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
                 bounds.overlaps,
                 cutoff
         );
-        if (cutoff <= 0) {
+        if (cutoff <= 0 || !includeArchivesWithoutTimestamps) {
             rangeQuery += excludeNoTimestampArchivesFilter();
         }
         addSplits(connection, rangeQuery, clpTableLayoutHandle, tableName, tablePath, splits);
@@ -199,9 +220,18 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
             );
         }
 
-        String noTimestampQuery = archivePathQuery
-                + " AND a.begin_timestamp_millisecs = 0 AND a.end_timestamp_millisecs = 0";
-        addSplits(connection, noTimestampQuery, clpTableLayoutHandle, tableName, tablePath, splits);
+        if (includeArchivesWithoutTimestamps) {
+            String noTimestampQuery = archivePathQuery
+                    + " AND a.begin_timestamp_millisecs = 0 AND a.end_timestamp_millisecs = 0";
+            addSplits(
+                    connection,
+                    noTimestampQuery,
+                    clpTableLayoutHandle,
+                    tableName,
+                    tablePath,
+                    splits
+            );
+        }
     }
 
     private static String excludeNoTimestampArchivesFilter() {

@@ -38,4 +38,17 @@ public interface ClpSplitProvider {
             ClpTimestampArchiveSelectionMode mode
     );
 
+    /**
+     * @param clpTableLayoutHandle the table layout handle
+     * @param mode how strictly timestamp filters select overlapping archives
+     * @param includeArchivesWithoutTimestamps whether archives with [0, 0] bounds are included
+     * @return the list of splits for the specified table layout
+     */
+    default List<ClpSplit> listSplits(
+            ClpTableLayoutHandle clpTableLayoutHandle,
+            ClpTimestampArchiveSelectionMode mode,
+            boolean includeArchivesWithoutTimestamps
+    ) {
+        return listSplits(clpTableLayoutHandle, mode);
+    }
 }

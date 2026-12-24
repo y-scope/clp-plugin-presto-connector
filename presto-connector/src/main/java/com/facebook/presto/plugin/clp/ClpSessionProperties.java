@@ -22,6 +22,8 @@ import com.google.common.collect.ImmutableList;
 public final class ClpSessionProperties {
     public static final String TIMESTAMP_ARCHIVE_SELECTION_MODE
             = "timestamp_archive_selection_mode";
+    public static final String INCLUDE_ARCHIVES_WITHOUT_TIMESTAMPS
+            = "include_archives_without_timestamps";
 
     private ClpSessionProperties() {}
 
@@ -36,6 +38,13 @@ public final class ClpSessionProperties {
                         false,
                         value -> parseMode((String)value),
                         ClpTimestampArchiveSelectionMode::name
+                ),
+                PropertyMetadata.booleanProperty(
+                        INCLUDE_ARCHIVES_WITHOUT_TIMESTAMPS,
+                        "Whether timestamp filters include archives without timestamp metadata "
+                                + "([0, 0])",
+                        false,
+                        false
                 )
         );
     }

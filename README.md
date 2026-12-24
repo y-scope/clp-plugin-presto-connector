@@ -161,6 +161,8 @@ Timestamp filters prune archives by `begin_timestamp_millisecs` using a lookback
 
 CLP records archives whose timestamp range spans more than 24 hours in a separate `<prefix>long_span_archives` metadata table in addition to `<prefix>archives`. Archive selection defaults to `FAST`. Run `SET SESSION clp.timestamp_archive_selection_mode = 'EXACT';` to also select overlapping long-span archives; exact mode queries `<prefix>long_span_archives` for overlapping archives that begin before the cutoff and uses a lookback margin of at least 24 hours.
 
+When timestamp range pruning is active, archives without timestamp metadata (`begin_timestamp_millisecs = 0 AND end_timestamp_millisecs = 0`) are excluded by default. Run `SET SESSION clp.include_archives_without_timestamps = true;` to include them. Queries without an extracted timestamp range still return all archives.
+
 For filesystem archives, the worker catalog is:
 
 ```properties
