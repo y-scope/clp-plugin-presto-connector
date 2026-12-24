@@ -158,7 +158,8 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
             throws SQLException {
         long thresholdMs = config.getLongSpanArchiveThresholdMs();
         if (ClpTimestampArchiveSelectionMode.EXACT == mode) {
-            // long_span_archives only holds archives spanning more than CLP's 24-hour threshold.
+            // CLP stores archives spanning more than 24 hours in long_span_archives, so EXACT
+            // must look back at least 24 hours to include them.
             thresholdMs = Math.max(thresholdMs, ClpConfig.DEFAULT_LONG_SPAN_ARCHIVE_THRESHOLD_MS);
         }
         Long cutoff = computeLowerBoundCutoff(bounds.effectiveLow, thresholdMs);
