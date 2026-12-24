@@ -47,6 +47,13 @@ public final class ClpMockMetadataDatabase implements AutoCloseable {
                 "CREATE TABLE test_archives (id BIGINT AUTO_INCREMENT PRIMARY KEY, dataset_id SMALLINT,"
                         + " uuid BINARY(16) NOT NULL, begin_timestamp_millisecs BIGINT, end_timestamp_millisecs BIGINT)"
         );
+        execute(
+                "CREATE TABLE test_long_span_archives (dataset_id SMALLINT,"
+                        + " begin_timestamp_millisecs BIGINT NOT NULL,"
+                        + " end_timestamp_millisecs BIGINT NOT NULL, archive_id BIGINT NOT NULL,"
+                        + " uuid BINARY(16) NOT NULL, num_uncompressed_bytes BIGINT NOT NULL,"
+                        + " PRIMARY KEY (dataset_id, end_timestamp_millisecs, archive_id))"
+        );
     }
 
     public ClpConfig getConfig() {
@@ -82,6 +89,22 @@ public final class ClpMockMetadataDatabase implements AutoCloseable {
                 begin,
                 end,
                 dataset
+        );
+    }
+
+    public void addLongSpanArchive(String dataset, UUID uuid) {
+        byte[] bytes = ByteBuffer.allocate(16).putLong(uuid.getMostSignificantBits()).putLong(
+                uuid.getLeastSignificantBits()
+        ).array();
+        execute(
+                "INSERT INTO test_long_span_archives (dataset_id, begin_timestamp_millisecs,"
+                        + " end_timestamp_millisecs, archive_id, uuid, num_uncompressed_bytes)"
+                        + " SELECT a.dataset_id, a.begin_timestamp_millisecs,"
+                        + " a.end_timestamp_millisecs, a.id, a.uuid, 0"
+                        + " FROM test_archives a JOIN test_datasets d ON a.dataset_id = d.id"
+                        + " WHERE d.name = ? AND a.uuid = ?",
+                dataset,
+                bytes
         );
     }
 

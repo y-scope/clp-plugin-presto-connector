@@ -159,7 +159,7 @@ The metadata and split providers default to MySQL. Replace the connection detail
 
 Timestamp filters prune archives by `begin_timestamp_millisecs` using a lookback margin of `clp.long-span-archive-threshold-ms` (default `86400000`, matching CLP's 24-hour long-span archive threshold). In `FAST` mode, every overlapping archive whose `begin_timestamp_millisecs` is before the cutoff is skipped. Increasing the threshold moves the cutoff earlier and scans more archives; lowering it prunes more aggressively.
 
-Archive selection defaults to `FAST`. Run `SET SESSION clp.timestamp_archive_selection_mode = 'EXACT';` to disable lower-bound pruning and return all overlapping archives.
+CLP records archives whose timestamp range spans more than 24 hours in a separate `<prefix>long_span_archives` metadata table in addition to `<prefix>archives`. Archive selection defaults to `FAST`. Run `SET SESSION clp.timestamp_archive_selection_mode = 'EXACT';` to also select overlapping long-span archives; exact mode queries `<prefix>long_span_archives` for overlapping archives that begin before the cutoff and uses a lookback margin of at least 24 hours.
 
 For filesystem archives, the worker catalog is:
 
