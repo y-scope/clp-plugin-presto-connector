@@ -17,7 +17,8 @@ public enum ClpTimestampArchiveSelectionMode {
      */
     FAST,
     /**
-     * Return all overlapping archives rather than pruning by the lower-bound cutoff.
+     * Return all overlapping archives, including long-span archives whose begin timestamp is
+     * before the cutoff.
      */
     EXACT
 }

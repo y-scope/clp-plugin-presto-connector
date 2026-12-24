@@ -311,6 +311,7 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
         db.addColumn(table, clpTimestamp.getColumnName(), Timestamp);
         // Spans more than 24 hours and begins before the JAN_2 - 24h cutoff.
         db.addArchive(table, uuid("long_span"), JAN_1 - 1, JAN_2);
+        db.addLongSpanArchive(table, uuid("long_span"));
         db.addArchive(table, uuid("starts_at_cutoff"), JAN_1, JAN_2);
         db.addArchive(table, uuid("jan_2"), JAN_2, JAN_3 - 1);
         db.addArchive(table, uuid("no_timestamp"), 0, 0);

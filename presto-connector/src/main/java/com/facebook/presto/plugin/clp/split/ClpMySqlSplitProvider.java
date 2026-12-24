@@ -54,6 +54,11 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
             + " JOIN `%1$sdatasets` d ON a.dataset_id = d.id"
             + " WHERE d.name = ? AND d.is_deleted = FALSE";
 
+    private static final String SQL_SELECT_LONG_SPAN_ARCHIVES_TEMPLATE
+            = "SELECT a.uuid FROM `%1$slong_span_archives` a"
+                    + " JOIN `%1$sdatasets` d ON a.dataset_id = d.id"
+                    + " WHERE d.name = ? AND d.is_deleted = FALSE";
+
     private static final Logger log = Logger.get(ClpMySqlSplitProvider.class);
 
     private final ClpConfig config;
@@ -85,6 +90,7 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
         String tableName = clpTableHandle.getSchemaTableName().getTableName();
         String prefix = config.getMetadataTablePrefix();
         String archivePathQuery = format(SQL_SELECT_ARCHIVES_TEMPLATE, prefix);
+        String longSpanArchivePathQuery = format(SQL_SELECT_LONG_SPAN_ARCHIVES_TEMPLATE, prefix);
         try (Connection connection = getConnection()) {
             selectDatabase(connection);
             Map<String, Range> timestampRanges = clpTableLayoutHandle.getTimestampRanges();
@@ -115,6 +121,7 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
                     addTimestampFilteredSplits(
                             connection,
                             archivePathQuery,
+                            longSpanArchivePathQuery,
                             bounds,
                             mode,
                             clpTableLayoutHandle,
@@ -140,6 +147,7 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
     private void addTimestampFilteredSplits(
             Connection connection,
             String archivePathQuery,
+            String longSpanArchivePathQuery,
             TimestampBounds bounds,
             ClpTimestampArchiveSelectionMode mode,
             ClpTableLayoutHandle clpTableLayoutHandle,
@@ -148,19 +156,12 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
             ImmutableList.Builder<ClpSplit> splits
     )
             throws SQLException {
+        long thresholdMs = config.getLongSpanArchiveThresholdMs();
         if (ClpTimestampArchiveSelectionMode.EXACT == mode) {
-            String query = archivePathQuery + format(
-                    " AND ((%s) OR (a.begin_timestamp_millisecs = 0 AND a.end_timestamp_millisecs = 0))",
-                    bounds.overlaps
-            );
-            addSplits(connection, query, clpTableLayoutHandle, tableName, tablePath, splits);
-            return;
+            // long_span_archives only holds archives spanning more than CLP's 24-hour threshold.
+            thresholdMs = Math.max(thresholdMs, ClpConfig.DEFAULT_LONG_SPAN_ARCHIVE_THRESHOLD_MS);
         }
-
-        Long cutoff = computeLowerBoundCutoff(
-                bounds.effectiveLow,
-                config.getLongSpanArchiveThresholdMs()
-        );
+        Long cutoff = computeLowerBoundCutoff(bounds.effectiveLow, thresholdMs);
         if (null == cutoff) {
             String query = archivePathQuery + format(
                     " AND ((%s) OR (a.begin_timestamp_millisecs = 0 AND a.end_timestamp_millisecs = 0))",
@@ -179,6 +180,23 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
             rangeQuery += excludeNoTimestampArchivesFilter();
         }
         addSplits(connection, rangeQuery, clpTableLayoutHandle, tableName, tablePath, splits);
+
+        if (ClpTimestampArchiveSelectionMode.EXACT == mode) {
+            // The range query and this catch-up query partition archives by the cutoff.
+            String longSpanQuery = longSpanArchivePathQuery + format(
+                    " AND (%s) AND a.begin_timestamp_millisecs < %d",
+                    bounds.overlaps,
+                    cutoff
+            );
+            addSplits(
+                    connection,
+                    longSpanQuery,
+                    clpTableLayoutHandle,
+                    tableName,
+                    tablePath,
+                    splits
+            );
+        }
 
         String noTimestampQuery = archivePathQuery
                 + " AND a.begin_timestamp_millisecs = 0 AND a.end_timestamp_millisecs = 0";
