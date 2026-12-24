@@ -40,6 +40,10 @@ public class ClpSplitManager implements ConnectorSplitManager {
             SplitSchedulingContext splitSchedulingContext
     ) {
         ClpTableLayoutHandle layoutHandle = (ClpTableLayoutHandle)layout;
-        return new FixedSplitSource(clpSplitProvider.listSplits(layoutHandle));
+        ClpTimestampArchiveSelectionMode mode = session.getProperty(
+                ClpSessionProperties.TIMESTAMP_ARCHIVE_SELECTION_MODE,
+                ClpTimestampArchiveSelectionMode.class
+        );
+        return new FixedSplitSource(clpSplitProvider.listSplits(layoutHandle, mode));
     }
 }

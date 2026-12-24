@@ -13,6 +13,8 @@ package com.facebook.presto.plugin.clp;
 
 import static com.facebook.presto.plugin.clp.ClpMetadata.DEFAULT_SCHEMA_NAME;
 import static com.facebook.presto.plugin.clp.ClpSplit.SplitType.ARCHIVE;
+import static com.facebook.presto.plugin.clp.ClpTimestampArchiveSelectionMode.EXACT;
+import static com.facebook.presto.plugin.clp.ClpTimestampArchiveSelectionMode.FAST;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
@@ -23,6 +25,8 @@ import java.util.Set;
 
 import com.facebook.presto.spi.PrestoException;
 import com.facebook.presto.spi.SchemaTableName;
+import com.facebook.presto.testing.TestingConnectorSession;
+import com.google.common.collect.ImmutableMap;
 import org.testng.annotations.Test;
 
 import com.facebook.presto.plugin.clp.mockdb.ClpMockMetadataDatabase;
@@ -63,6 +67,63 @@ public class TestClpSplit {
             db.execute("UPDATE test_datasets SET is_deleted = TRUE WHERE name = 'logs'");
             assertTrue(provider.listSplits(logs).isEmpty());
         }
+    }
+
+    @Test
+    public void testTimestampArchiveSelectionModeSessionProperty() {
+        TestingConnectorSession defaultSession = new TestingConnectorSession(
+                ClpSessionProperties.getSessionProperties()
+        );
+        assertEquals(
+                defaultSession.getProperty(
+                        ClpSessionProperties.TIMESTAMP_ARCHIVE_SELECTION_MODE,
+                        ClpTimestampArchiveSelectionMode.class
+                ),
+                FAST
+        );
+        TestingConnectorSession exactSession = new TestingConnectorSession(
+                ClpSessionProperties.getSessionProperties(),
+                ImmutableMap.<String, Object>of(
+                        ClpSessionProperties.TIMESTAMP_ARCHIVE_SELECTION_MODE,
+                        "EXACT"
+                )
+        );
+        assertEquals(
+                exactSession.getProperty(
+                        ClpSessionProperties.TIMESTAMP_ARCHIVE_SELECTION_MODE,
+                        ClpTimestampArchiveSelectionMode.class
+                ),
+                EXACT
+        );
+        TestingConnectorSession invalidModeSession = new TestingConnectorSession(
+                ClpSessionProperties.getSessionProperties(),
+                ImmutableMap.<String, Object>of(
+                        ClpSessionProperties.TIMESTAMP_ARCHIVE_SELECTION_MODE,
+                        "INVALID"
+                )
+        );
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> invalidModeSession.getProperty(
+                        ClpSessionProperties.TIMESTAMP_ARCHIVE_SELECTION_MODE,
+                        ClpTimestampArchiveSelectionMode.class
+                )
+        );
+    }
+
+    @Test
+    public void testLongSpanArchiveThresholdConfig() {
+        ClpConfig config = new ClpConfig();
+        assertEquals(
+                config.getLongSpanArchiveThresholdMs(),
+                ClpConfig.DEFAULT_LONG_SPAN_ARCHIVE_THRESHOLD_MS
+        );
+        assertEquals(
+                config.setLongSpanArchiveThresholdMs(1000).getLongSpanArchiveThresholdMs(),
+                1000
+        );
+        assertThrows(PrestoException.class, () -> config.setLongSpanArchiveThresholdMs(0));
+        assertThrows(PrestoException.class, () -> config.setLongSpanArchiveThresholdMs(-1));
     }
 
     @Test

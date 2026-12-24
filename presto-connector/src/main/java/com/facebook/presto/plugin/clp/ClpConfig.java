@@ -20,6 +20,10 @@ import com.facebook.presto.spi.PrestoException;
 public class ClpConfig {
     public static final Pattern SAFE_SQL_TABLE_NAME_PATTERN = Pattern.compile("^[a-zA-Z0-9_]+$");
 
+    // Mirrors CLP's MAX_SPAN_MILLISECS in
+    // components/clp-rust-libs/clp-db/src/operations/mod.rs.
+    public static final long DEFAULT_LONG_SPAN_ARCHIVE_THRESHOLD_MS = 24L * 60 * 60 * 1000;
+
     private boolean polymorphicTypeEnabled = true;
 
     private MetadataProviderType metadataProviderType = MetadataProviderType.MYSQL;
@@ -31,6 +35,7 @@ public class ClpConfig {
     private String metadataTablePrefix;
     private long metadataRefreshInterval = 60;
     private long metadataExpireInterval = 600;
+    private long longSpanArchiveThresholdMs = DEFAULT_LONG_SPAN_ARCHIVE_THRESHOLD_MS;
 
     private SplitProviderType splitProviderType = SplitProviderType.MYSQL;
 
@@ -114,6 +119,25 @@ public class ClpConfig {
     @Config("clp.metadata-expire-interval")
     public ClpConfig setMetadataExpireInterval(long metadataExpireInterval) {
         this.metadataExpireInterval = metadataExpireInterval;
+        return this;
+    }
+
+    public long getLongSpanArchiveThresholdMs() { return longSpanArchiveThresholdMs; }
+
+    @Config("clp.long-span-archive-threshold-ms")
+    @ConfigDescription(
+        "Lookback margin for fast timestamp archive pruning, in milliseconds. "
+                + "Defaults to CLP's long-span archive threshold (24 hours)."
+    )
+    public ClpConfig setLongSpanArchiveThresholdMs(long longSpanArchiveThresholdMs) {
+        if (longSpanArchiveThresholdMs <= 0) {
+            throw new PrestoException(
+                    ClpErrorCode.CLP_UNSUPPORTED_CONFIG_OPTION,
+                    "Invalid longSpanArchiveThresholdMs: " + longSpanArchiveThresholdMs
+                            + ". Must be positive."
+            );
+        }
+        this.longSpanArchiveThresholdMs = longSpanArchiveThresholdMs;
         return this;
     }
 
