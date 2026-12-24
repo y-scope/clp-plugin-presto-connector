@@ -15,6 +15,7 @@ import java.util.List;
 
 import com.facebook.presto.plugin.clp.ClpSplit;
 import com.facebook.presto.plugin.clp.ClpTableLayoutHandle;
+import com.facebook.presto.plugin.clp.ClpTimestampArchiveSelectionMode;
 
 /**
  * A provider for splits from a CLP dataset.
@@ -25,4 +26,16 @@ public interface ClpSplitProvider {
      * @return the list of splits for the specified table layout
      */
     List<ClpSplit> listSplits(ClpTableLayoutHandle clpTableLayoutHandle);
+
+    /**
+     * @param clpTableLayoutHandle the table layout handle
+     * @param mode how strictly timestamp filters select overlapping archives; providers without
+     * timestamp metadata may ignore it
+     * @return the list of splits for the specified table layout
+     */
+    List<ClpSplit> listSplits(
+            ClpTableLayoutHandle clpTableLayoutHandle,
+            ClpTimestampArchiveSelectionMode mode
+    );
+
 }

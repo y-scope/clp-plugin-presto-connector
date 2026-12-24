@@ -28,6 +28,7 @@ import com.google.common.collect.ImmutableList;
 
 import com.facebook.presto.plugin.clp.ClpSplit;
 import com.facebook.presto.plugin.clp.ClpTableLayoutHandle;
+import com.facebook.presto.plugin.clp.ClpTimestampArchiveSelectionMode;
 
 /**
  * Discovers archives from a table's directory on the local filesystem rather than a metadata
@@ -36,6 +37,15 @@ import com.facebook.presto.plugin.clp.ClpTableLayoutHandle;
 public class ClpIntegrationTestSplitProvider implements ClpSplitProvider {
     private static final String ARCHIVE_SUFFIX = ".clps";
     private static final String IR_SUFFIX = ".clp.zst";
+
+    @Override
+    public List<ClpSplit> listSplits(
+            ClpTableLayoutHandle clpTableLayoutHandle,
+            ClpTimestampArchiveSelectionMode mode
+    ) {
+        // This provider reads archive files from disk and has no timestamp metadata to prune.
+        return listSplits(clpTableLayoutHandle);
+    }
 
     @Override
     public List<ClpSplit> listSplits(ClpTableLayoutHandle clpTableLayoutHandle) {

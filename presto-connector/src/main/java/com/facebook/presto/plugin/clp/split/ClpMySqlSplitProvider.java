@@ -40,6 +40,7 @@ import com.facebook.presto.plugin.clp.ClpConfig;
 import com.facebook.presto.plugin.clp.ClpSplit;
 import com.facebook.presto.plugin.clp.ClpTableHandle;
 import com.facebook.presto.plugin.clp.ClpTableLayoutHandle;
+import com.facebook.presto.plugin.clp.ClpTimestampArchiveSelectionMode;
 
 public class ClpMySqlSplitProvider implements ClpSplitProvider {
     private static final String SQL_SELECT_ELIGIBLE_TIMESTAMP_FIELDS
@@ -70,39 +71,57 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
 
     @Override
     public List<ClpSplit> listSplits(ClpTableLayoutHandle clpTableLayoutHandle) {
+        return listSplits(clpTableLayoutHandle, ClpTimestampArchiveSelectionMode.FAST);
+    }
+
+    @Override
+    public List<ClpSplit> listSplits(
+            ClpTableLayoutHandle clpTableLayoutHandle,
+            ClpTimestampArchiveSelectionMode mode
+    ) {
         ImmutableList.Builder<ClpSplit> splits = new ImmutableList.Builder<>();
         ClpTableHandle clpTableHandle = clpTableLayoutHandle.getTable();
         String tablePath = clpTableHandle.getTablePath();
         String tableName = clpTableHandle.getSchemaTableName().getTableName();
         String prefix = config.getMetadataTablePrefix();
+        String archivePathQuery = format(SQL_SELECT_ARCHIVES_TEMPLATE, prefix);
         try (Connection connection = getConnection()) {
             selectDatabase(connection);
-            String archivePathQuery = format(SQL_SELECT_ARCHIVES_TEMPLATE, prefix);
             Map<String, Range> timestampRanges = clpTableLayoutHandle.getTimestampRanges();
-            if (!timestampRanges.isEmpty()) {
+            if (timestampRanges.isEmpty()) {
+                addSplits(
+                        connection,
+                        archivePathQuery,
+                        clpTableLayoutHandle,
+                        tableName,
+                        tablePath,
+                        splits
+                );
+            } else {
                 // A new archive could change which timestamp fields are eligible between reads.
                 connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
                 connection.setAutoCommit(false);
-                archivePathQuery += getTimestampBoundsFilter(
-                        connection,
-                        tableName,
-                        timestampRanges
-                );
-            }
-            log.debug("Query for archive: %s", archivePathQuery);
-            try (PreparedStatement statement = connection.prepareStatement(archivePathQuery)) {
-                statement.setString(1, tableName);
-                try (ResultSet resultSet = statement.executeQuery()) {
-                    while (resultSet.next()) {
-                        String archiveId = readArchiveUuid(resultSet);
-                        splits.add(
-                                new ClpSplit(
-                                        tablePath + "/" + archiveId,
-                                        ARCHIVE,
-                                        clpTableLayoutHandle.getKqlQuery()
-                                )
-                        );
-                    }
+                TimestampBounds bounds = getTimestampBounds(connection, tableName, timestampRanges);
+                if (!bounds.hasOverlaps()) {
+                    addSplits(
+                            connection,
+                            archivePathQuery,
+                            clpTableLayoutHandle,
+                            tableName,
+                            tablePath,
+                            splits
+                    );
+                } else {
+                    addTimestampFilteredSplits(
+                            connection,
+                            archivePathQuery,
+                            bounds,
+                            mode,
+                            clpTableLayoutHandle,
+                            tableName,
+                            tablePath,
+                            splits
+                    );
                 }
             }
         } catch (SQLException e) {
@@ -118,6 +137,93 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
         return result;
     }
 
+    private void addTimestampFilteredSplits(
+            Connection connection,
+            String archivePathQuery,
+            TimestampBounds bounds,
+            ClpTimestampArchiveSelectionMode mode,
+            ClpTableLayoutHandle clpTableLayoutHandle,
+            String tableName,
+            String tablePath,
+            ImmutableList.Builder<ClpSplit> splits
+    )
+            throws SQLException {
+        if (ClpTimestampArchiveSelectionMode.EXACT == mode) {
+            String query = archivePathQuery + format(
+                    " AND ((%s) OR (a.begin_timestamp_millisecs = 0 AND a.end_timestamp_millisecs = 0))",
+                    bounds.overlaps
+            );
+            addSplits(connection, query, clpTableLayoutHandle, tableName, tablePath, splits);
+            return;
+        }
+
+        Long cutoff = computeLowerBoundCutoff(
+                bounds.effectiveLow,
+                config.getLongSpanArchiveThresholdMs()
+        );
+        if (null == cutoff) {
+            String query = archivePathQuery + format(
+                    " AND ((%s) OR (a.begin_timestamp_millisecs = 0 AND a.end_timestamp_millisecs = 0))",
+                    bounds.overlaps
+            );
+            addSplits(connection, query, clpTableLayoutHandle, tableName, tablePath, splits);
+            return;
+        }
+
+        String rangeQuery = archivePathQuery + format(
+                " AND (%s) AND a.begin_timestamp_millisecs >= %d",
+                bounds.overlaps,
+                cutoff
+        );
+        if (cutoff <= 0) {
+            rangeQuery += excludeNoTimestampArchivesFilter();
+        }
+        addSplits(connection, rangeQuery, clpTableLayoutHandle, tableName, tablePath, splits);
+
+        String noTimestampQuery = archivePathQuery
+                + " AND a.begin_timestamp_millisecs = 0 AND a.end_timestamp_millisecs = 0";
+        addSplits(connection, noTimestampQuery, clpTableLayoutHandle, tableName, tablePath, splits);
+    }
+
+    private static String excludeNoTimestampArchivesFilter() {
+        return " AND NOT (" + "a.begin_timestamp_millisecs = 0 AND a.end_timestamp_millisecs = 0)";
+    }
+
+    private static Long computeLowerBoundCutoff(Long effectiveLow, long longSpanThresholdMs) {
+        if (null == effectiveLow || effectiveLow < Long.MIN_VALUE + longSpanThresholdMs) {
+            return null;
+        }
+        long cutoff = effectiveLow - longSpanThresholdMs;
+        return Long.MIN_VALUE == cutoff ? null : cutoff;
+    }
+
+    private static void addSplits(
+            Connection connection,
+            String query,
+            ClpTableLayoutHandle clpTableLayoutHandle,
+            String tableName,
+            String tablePath,
+            ImmutableList.Builder<ClpSplit> splits
+    )
+            throws SQLException {
+        log.debug("Query for archive: %s", query);
+        try (PreparedStatement statement = connection.prepareStatement(query)) {
+            statement.setString(1, tableName);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                while (resultSet.next()) {
+                    String archiveId = readArchiveUuid(resultSet);
+                    splits.add(
+                            new ClpSplit(
+                                    tablePath + "/" + archiveId,
+                                    ARCHIVE,
+                                    clpTableLayoutHandle.getKqlQuery()
+                            )
+                    );
+                }
+            }
+        }
+    }
+
     // Shared tables use a numeric row ID, but the filename is still the UUID in text form.
     private static String readArchiveUuid(ResultSet resultSet) throws SQLException {
         ByteBuffer bytes = ByteBuffer.wrap(resultSet.getBytes("uuid"));
@@ -129,7 +235,7 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
      * timestamp key. Otherwise, its values may fall outside the archive bounds. An archive
      * missing the field can only cause an extra scan because the worker checks the field in KQL.
      */
-    private String getTimestampBoundsFilter(
+    private TimestampBounds getTimestampBounds(
             Connection connection,
             String tableName,
             Map<String, Range> timestampRanges
@@ -143,6 +249,7 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
                 Timestamp.getType()
         );
         StringJoiner overlaps = new StringJoiner(" AND ");
+        Long effectiveLow = null;
         try (
                 PreparedStatement statement = connection.prepareStatement(
                         eligibleTimestampFieldsQuery
@@ -161,13 +268,17 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
                         continue;
                     }
                     if (!range.isLowUnbounded()) {
+                        long lowBound = (long)range.getLowBoundedValue();
                         overlaps.add(
                                 format(
                                         "a.end_timestamp_millisecs %s %d",
                                         range.isLowInclusive() ? ">=" : ">",
-                                        (long)range.getLowBoundedValue()
+                                        lowBound
                                 )
                         );
+                        if (null == effectiveLow || lowBound > effectiveLow) {
+                            effectiveLow = lowBound;
+                        }
                     }
                     if (!range.isHighUnbounded()) {
                         overlaps.add(
@@ -186,15 +297,10 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
                     tableName,
                     e
             );
-            return "";
+            return TimestampBounds.NONE;
         }
-        if (0 == overlaps.length()) { return ""; }
-
-        // Keep [0, 0] archives without a timestamp key, but only within the requested dataset.
-        return format(
-                " AND ((%s) OR (a.begin_timestamp_millisecs = 0 AND a.end_timestamp_millisecs = 0))",
-                overlaps
-        );
+        if (0 == overlaps.length()) { return TimestampBounds.NONE; }
+        return new TimestampBounds(overlaps.toString(), effectiveLow);
     }
 
     private Connection getConnection() throws SQLException {
@@ -211,6 +317,22 @@ public class ClpMySqlSplitProvider implements ClpSplitProvider {
             try (Statement statement = connection.createStatement()) {
                 statement.execute(format("USE `%s`", dbName));
             }
+        }
+    }
+
+    private static final class TimestampBounds {
+        private static final TimestampBounds NONE = new TimestampBounds("", null);
+
+        private final String overlaps;
+        private final Long effectiveLow;
+
+        private TimestampBounds(String overlaps, Long effectiveLow) {
+            this.overlaps = overlaps;
+            this.effectiveLow = effectiveLow;
+        }
+
+        private boolean hasOverlaps() {
+            return !overlaps.isEmpty();
         }
     }
 }

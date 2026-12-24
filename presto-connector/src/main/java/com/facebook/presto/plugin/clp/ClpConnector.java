@@ -13,6 +13,7 @@ package com.facebook.presto.plugin.clp;
 
 import static java.util.Objects.requireNonNull;
 
+import java.util.List;
 import javax.inject.Inject;
 
 import com.facebook.airlift.bootstrap.LifeCycleManager;
@@ -28,6 +29,7 @@ import com.facebook.presto.spi.connector.ConnectorTransactionHandle;
 import com.facebook.presto.spi.function.FunctionMetadataManager;
 import com.facebook.presto.spi.function.StandardFunctionResolution;
 import com.facebook.presto.spi.relation.DomainTranslator;
+import com.facebook.presto.spi.session.PropertyMetadata;
 import com.facebook.presto.spi.transaction.IsolationLevel;
 
 import com.facebook.presto.plugin.clp.codec.ClpConnectorCodecProvider;
@@ -82,6 +84,11 @@ public class ClpConnector implements Connector {
     @Override
     public ConnectorMetadata getMetadata(ConnectorTransactionHandle transactionHandle) {
         return metadata;
+    }
+
+    @Override
+    public List<PropertyMetadata<?>> getSessionProperties() {
+        return ClpSessionProperties.getSessionProperties();
     }
 
     @Override

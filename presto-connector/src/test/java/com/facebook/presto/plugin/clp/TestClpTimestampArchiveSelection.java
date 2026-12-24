@@ -13,15 +13,19 @@ package com.facebook.presto.plugin.clp;
 
 import static com.facebook.presto.common.type.TimestampType.TIMESTAMP;
 import static com.facebook.presto.plugin.clp.ClpMetadata.DEFAULT_SCHEMA_NAME;
+import static com.facebook.presto.plugin.clp.ClpTimestampArchiveSelectionMode.EXACT;
+import static com.facebook.presto.plugin.clp.ClpTimestampArchiveSelectionMode.FAST;
 import static com.facebook.presto.plugin.clp.metadata.ClpSchemaTreeNodeType.Integer;
 import static com.facebook.presto.plugin.clp.metadata.ClpSchemaTreeNodeType.NullValue;
 import static com.facebook.presto.plugin.clp.metadata.ClpSchemaTreeNodeType.Timestamp;
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertTrue;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -204,6 +208,94 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
     }
 
     @Test
+    public void testFastPruningSkipsLongSpanArchivesBeforeCutoff() {
+        String table = "long_span";
+        addLongSpanArchives(table);
+        assertArchives(
+                table,
+                extractRanges(JAN_2_PREDICATE),
+                "starts_at_cutoff",
+                "jan_2",
+                "no_timestamp"
+        );
+    }
+
+    @Test
+    public void testExactModeIncludesLongSpanArchives() {
+        String table = "exact_long_span";
+        addLongSpanArchives(table);
+        assertArchives(
+                table,
+                extractRanges(JAN_2_PREDICATE),
+                EXACT,
+                "long_span",
+                "starts_at_cutoff",
+                "jan_2",
+                "no_timestamp"
+        );
+    }
+
+    @Test
+    public void testExactModeIsExactWithSmallThreshold() {
+        String table = "exact_small_threshold";
+        db.addDataset(table, table);
+        db.addColumn(table, clpTimestamp.getColumnName(), Timestamp);
+        db.addArchive(table, uuid("short_span"), JAN_2 - 10_000, JAN_2);
+        splitProvider = new ClpMySqlSplitProvider(
+                db.getConfig().setLongSpanArchiveThresholdMs(1000)
+        );
+        Map<String, Range> ranges = extractRanges(JAN_2_PREDICATE);
+        assertArchives(table, ranges, FAST);
+        assertArchives(table, ranges, EXACT, "short_span");
+    }
+
+    @Test
+    public void testNoLowerBoundKeepsLongSpanArchives() {
+        String table = "unbounded_low";
+        addLongSpanArchives(table);
+        assertArchives(
+                table,
+                extractRanges("clpTimestamp < TIMESTAMP '2023-01-03 00:00:00'"),
+                "long_span",
+                "starts_at_cutoff",
+                "jan_2",
+                "no_timestamp"
+        );
+    }
+
+    @Test
+    public void testCustomLongSpanArchiveThreshold() {
+        String table = "custom_threshold";
+        addLongSpanArchives(table);
+        splitProvider = new ClpMySqlSplitProvider(
+                db.getConfig().setLongSpanArchiveThresholdMs(2 * DAY)
+        );
+        assertArchives(
+                table,
+                extractRanges(JAN_2_PREDICATE),
+                "long_span",
+                "starts_at_cutoff",
+                "jan_2",
+                "no_timestamp"
+        );
+    }
+
+    @Test
+    public void testNoTimestampArchiveIsNotDuplicatedNearEpoch() {
+        String table = "epoch";
+        db.addDataset(table, table);
+        db.addColumn(table, clpTimestamp.getColumnName(), Timestamp);
+        db.addArchive(table, uuid("no_timestamp"), 0, 0);
+        db.addArchive(table, uuid("before_epoch"), -DAY / 2, 0);
+        Map<String, Range> ranges = ImmutableMap.of(
+                clpTimestamp.getColumnName(),
+                Range.equal(TIMESTAMP, 0L)
+        );
+        assertArchives(table, ranges, FAST, "no_timestamp", "before_epoch");
+        assertArchives(table, ranges, EXACT, "no_timestamp", "before_epoch");
+    }
+
+    @Test
     public void testLiteralFieldPaths() {
         String table = "literal_paths";
         addDailyArchives(table);
@@ -212,6 +304,16 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
         Range range = Range.equal(TIMESTAMP, JAN_2);
         assertArchives(table, ImmutableMap.of(escapedPath, range), "jan_2", "no_timestamp");
         assertArchives(table, ImmutableMap.of("unknown", range), ALL_ARCHIVES);
+    }
+
+    private void addLongSpanArchives(String table) {
+        db.addDataset(table, table);
+        db.addColumn(table, clpTimestamp.getColumnName(), Timestamp);
+        // Spans more than 24 hours and begins before the JAN_2 - 24h cutoff.
+        db.addArchive(table, uuid("long_span"), JAN_1 - 1, JAN_2);
+        db.addArchive(table, uuid("starts_at_cutoff"), JAN_1, JAN_2);
+        db.addArchive(table, uuid("jan_2"), JAN_2, JAN_3 - 1);
+        db.addArchive(table, uuid("no_timestamp"), 0, 0);
     }
 
     private void addDailyArchives(String table) {
@@ -260,15 +362,26 @@ public class TestClpTimestampArchiveSelection extends TestClpQueryBase {
     }
 
     private void assertArchives(String table, Map<String, Range> ranges, String... expectedIds) {
+        assertArchives(table, ranges, FAST, expectedIds);
+    }
+
+    private void assertArchives(
+            String table,
+            Map<String, Range> ranges,
+            ClpTimestampArchiveSelectionMode mode,
+            String... expectedIds
+    ) {
         ClpTableHandle handle = new ClpTableHandle(
                 new SchemaTableName(DEFAULT_SCHEMA_NAME, table),
                 table
         );
         ClpTableLayoutHandle layout = new ClpTableLayoutHandle(handle, Optional.empty(), ranges);
+        List<String> actualPaths = splitProvider.listSplits(layout, mode).stream().map(
+                ClpSplit::getPath
+        ).collect(toImmutableList());
+        assertEquals(actualPaths.size(), expectedIds.length, ranges.toString());
         assertEquals(
-                splitProvider.listSplits(layout).stream().map(ClpSplit::getPath).collect(
-                        toImmutableSet()
-                ),
+                actualPaths.stream().collect(toImmutableSet()),
                 Arrays.stream(expectedIds).map(id -> table + "/" + uuid(id)).collect(
                         toImmutableSet()
                 ),
